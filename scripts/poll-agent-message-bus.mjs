@@ -1,11 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
+import { createGeorgeIncidentReceiver } from "./neo-bghl-george-bridge.mjs";
+import { pollFactoryQa } from "./neo-da-factory-qa-pickup.mjs";
+import { monitorFactoryWake } from "./neo-da-factory-wake-monitor.mjs";
 
 const API_VERSION = "2022-11-28";
-const DEFAULT_INTERVAL_MS = 60_000;
+const DEFAULT_INTERVAL_MS = 30 * 60 * 1000; // Founder: no one-minute polling.
 const DEFAULT_EXECUTION_MAX_AGE_MS = 6 * 60 * 60 * 1000;
-const DEFAULT_NEO_DISPATCH_TIMEOUT_MS = 300_000;
+const DEFAULT_NEO_DISPATCH_TIMEOUT_MS = 900_000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 const EXECUTABLE_NEO_COMMANDS = new Set(["GEMINX_AUTONOMOUS_TASK_V1"]);
 const TITLE_PREFIX = "AGENT_MESSAGE_BUS:";
@@ -29,7 +32,7 @@ function repos() {
 
 function intervalMs() {
   const raw = Number(env("GEMINX_AGENT_BUS_POLL_MS"));
-  return Number.isFinite(raw) && raw >= 15_000 ? Math.floor(raw) : DEFAULT_INTERVAL_MS;
+  return Number.isFinite(raw) && raw >= DEFAULT_INTERVAL_MS ? Math.floor(raw) : DEFAULT_INTERVAL_MS;
 }
 
 function executionMaxAgeMs() {
@@ -41,7 +44,7 @@ function executionMaxAgeMs() {
 function neoDispatchTimeoutMs() {
   const raw = Number(env("GEMINX_AGENT_BUS_NEO_DISPATCH_TIMEOUT_MS"));
   if (!Number.isFinite(raw)) return DEFAULT_NEO_DISPATCH_TIMEOUT_MS;
-  return Math.max(120_000, Math.min(300_000, Math.floor(raw)));
+  return Math.max(120_000, Math.min(930_000, Math.floor(raw)));
 }
 
 function runtimeRoot() {
@@ -363,6 +366,22 @@ async function postIssueReceipt(repo, issueNumber, token, message, status, respo
   if (!response.ok) throw new Error(`receipt_comment_http_${response.status}`);
 }
 
+// Zero-inference listener check. The bus starts before the foreground gateway
+// in railway-neo-runtime-start.sh; do not burn a retry or send work until ready.
+async function neoGatewayListening(fetchImpl = fetch) {
+  try {
+    const response = await fetchImpl("http://127.0.0.1:8080/startupz", {
+      method: "GET",
+      signal: AbortSignal.timeout(2500),
+    });
+    // A 404/401 still proves the local HTTP gateway is listening;
+    // /startupz can vary between OpenClaw builds.
+    return response.status >= 200 && response.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 async function dispatchNeoMessage(repo, issue, token, message) {
   if (!shouldDispatchToNeo(message)) return false;
   const receiptFile = executionReceiptPath(message.message_id);
@@ -377,6 +396,13 @@ async function dispatchNeoMessage(repo, issue, token, message) {
   if (!gatewayToken) {
     console.log(
       `[agent-message-bus] action=dispatch_blocked message_id=${message.message_id} reason=gateway_token_missing`,
+    );
+    return false;
+  }
+
+  if (!(await neoGatewayListening())) {
+    console.log(
+      `[agent-message-bus] action=dispatch_deferred message_id=${message.message_id} reason=local_gateway_not_listening attempts_unchanged=${attempts}`,
     );
     return false;
   }
@@ -494,6 +520,54 @@ async function sweep() {
   }
   console.log(`[agent-message-bus] auth_source=${tokenSource}`);
 
+  // Run the zero-model wake detector BEFORE potentially long NEO dispatches.
+  // Otherwise a 15-minute stuck QA can delay an entire missed-hour recovery.
+  // Founder hourly reliability: same 30-minute bus, no extra polling timer.
+  // This deterministic check only creates a recovery issue when the correct
+  // START/END evidence is missing or stale for an eligible UTC hour.
+  try {
+    const watch = await monitorFactoryWake({ token });
+    if (
+      !["END_PRESENT", "START_PRESENT_END_PENDING", "BEFORE_MONITOR_START"].includes(watch.status)
+    )
+      console.log(
+        "[digital-ambush-factory-watch] status=" +
+          watch.status +
+          " hour=" +
+          String(watch.hour || "none") +
+          " issue=" +
+          String(watch.issueNumber || "none"),
+      );
+  } catch (error) {
+    console.log(
+      "[digital-ambush-factory-watch] status=ERROR code=" +
+        String(error?.message || "UNKNOWN")
+          .replace(/[^A-Za-z0-9_.:-]/g, "_")
+          .slice(0, 120),
+    );
+  }
+
+  // Reuse the same 60-second sweep for BGHL George's code-only incidents.
+  // The first reader uses this same authenticated GitHub identity.
+  try {
+    const george = await georgeReceiver.sweep();
+    if (george?.status === "ACTIVE" && (george.attempted || george.acked || george.failed))
+      console.log(
+        "[bghl-george-bridge] attempted=" +
+          george.attempted +
+          " acked=" +
+          george.acked +
+          " failed=" +
+          george.failed,
+      );
+  } catch (error) {
+    console.log(
+      "[bghl-george-bridge] read_unavailable reason=" +
+        String(error?.message || "UNKNOWN")
+          .replace(/[^A-Za-z0-9_]/g, "_")
+          .slice(0, 90),
+    );
+  }
   let discovered = 0;
   for (const repo of repos()) {
     try {
@@ -513,9 +587,88 @@ async function sweep() {
       );
     }
   }
+  // Same existing 30-minute bus loop: pull pending source-bound QA directly from
+  // current Brain checkpoint; invoke NEO ONLY when a genuinely new QA_REQUEST
+  // exists. No extra timer, no paid idle inference, no second queue.
+  try {
+    const result = await pollFactoryQa({
+      token,
+      onPending: async (qa) => {
+        const issue = {
+          number: Number.NaN,
+          html_url: "https://github.com/R1mob2-svg/global-agent-brain/blob/main/" + qa.requestPath,
+          created_at: new Date().toISOString(),
+        };
+        const envelope = {
+          messageId: qa.messageId,
+          correlationId: qa.taskId,
+          sender: "newton",
+          recipient: "neo",
+          status: "SENT",
+          priority: "P0",
+          command: "GEMINX_AUTONOMOUS_TASK_V1",
+          project: "digital-ambush",
+          replyTo: "R1mob2-svg/geminx-v2#1125",
+          commandPayload: {
+            command: "GEMINX_AUTONOMOUS_TASK_V1",
+            task_id: qa.taskId,
+            prospect_id: qa.prospectId,
+            source_html_blob_sha: qa.sourceSha,
+            qa_request_brain_path: qa.requestPath,
+            qa_request_content: qa.requestText,
+            objective:
+              "Run FREE existing Railway NEO Chromium Playwright 12-width QA on this exact published source; require left-edge layout, 200, image decode, functional navigation and email screenshot parity. Save actual ACK and QA_RESULT in existing Brain, not prose PASS. NEVER send customer email.",
+          },
+        };
+        // Idempotency: exhausted attempts and terminal receipts must not starve
+        // later pending QA revisions. No model call occurs on a skipped item.
+        const statePath = dispatchStatePath(qa.messageId);
+        const state = readJsonFile(statePath, { attempts: 0 });
+        const before = Number(state?.attempts ?? 0);
+        if (
+          existsSync(executionReceiptPath(qa.messageId)) ||
+          before >= MAX_DISPATCH_ATTEMPTS ||
+          !env("OPENCLAW_GATEWAY_TOKEN")
+        )
+          return false;
+        const ingested = ingestIssue("R1mob2-svg/global-agent-brain", issue, envelope);
+        if (!ingested.message) return false;
+        const completed = await dispatchNeoMessage(
+          "R1mob2-svg/global-agent-brain",
+          issue,
+          token,
+          ingested.message,
+        );
+        // A timed-out attempt still counts as today's ONE real dispatch,
+        // but an already-receipted/exhausted job does not.
+        return (
+          completed || Number(readJsonFile(statePath, { attempts: 0 })?.attempts ?? 0) > before
+        );
+      },
+    });
+    if (result.status !== "IDLE_NO_PENDING_QA")
+      console.log(
+        "[digital-ambush-qa] status=" +
+          result.status +
+          " pending=" +
+          String(result.pending || 0) +
+          " message_id=" +
+          String(result.messageId || "none"),
+      );
+  } catch (error) {
+    console.log(
+      "[digital-ambush-qa] status=READ_OR_DISPATCH_BLOCKED code=" +
+        String(error?.message || "UNKNOWN")
+          .replace(/[^A-Za-z0-9_.:-]/g, "_")
+          .slice(0, 120),
+    );
+  }
   if (discovered > 0) console.log(`[agent-message-bus] sweep_queued=${discovered}`);
 }
 
+const georgeReceiver = createGeorgeIncidentReceiver({
+  root: () => path.join(commsRoot(), "bghl-george"),
+});
 let running = false;
 async function guardedSweep() {
   if (running) return;
@@ -527,6 +680,19 @@ async function guardedSweep() {
   }
 }
 
+// The gateway is started after this poller by Railway's launch script. Wait
+// a bounded period for its listener before the FIRST sweep. Subsequent sweeps
+// are already gated individually before dispatch and preserve retry counts.
+async function waitForGatewayOnBoot(maxWaitMs = 120_000) {
+  const until = Date.now() + maxWaitMs;
+  while (Date.now() < until) {
+    if (await neoGatewayListening()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  return false;
+}
 console.log(`[agent-message-bus] started interval_ms=${intervalMs()} repos=${repos().join(",")}`);
-await guardedSweep();
+const readyAtBoot = await waitForGatewayOnBoot();
+console.log(`[agent-message-bus] gateway_ready_on_boot=${readyAtBoot}`);
+if (readyAtBoot) await guardedSweep();
 setInterval(() => void guardedSweep(), intervalMs());

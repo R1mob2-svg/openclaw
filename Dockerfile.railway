@@ -65,10 +65,16 @@ COPY . .
 # Run retention safety tests before package installation/build. Never ship a
 # guardian that can remove live sessions, source, locks or receipts.
 RUN node --test scripts/neo-volume-guardian.test.mjs
+# Deterministic GPT factory QA handoff: no inference on idle, reject stale source hashes.
+RUN node --test scripts/neo-da-factory-qa-pickup.test.mjs
+# Fail the build if pruning touches canonical Chrome, fresh caches, profiles or agent records.
+RUN node --test scripts/neo-browser-cache-reclaim.test.mjs
 # No paid inference or network: fail build if the signed-receipt Brain
 # reference cannot be pinned to the exact canonical NEO factory doctrine.
 RUN node --test scripts/neo-verified-brain-ref.test.mjs
 RUN node --test test/neo-volume-guardian.test.mjs
+# George -> existing Railway NEO bridge: isolated regression suite, no paid API calls.
+RUN node --test test/neo-bghl-george-bridge.test.mjs
 # Verify NEO credential selection and terminal receipt truth on every production build.
 RUN node --test test/neo-github-auth-preflight.test.mjs test/neo-agent-bus-receipt-status.test.mjs
 RUN node --test scripts/neo-memory-boot-bound.test.mjs scripts/neo-google-free-qa.test.mjs

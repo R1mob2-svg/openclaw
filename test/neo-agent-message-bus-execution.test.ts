@@ -13,15 +13,15 @@ describe("NEO GitHub agent bus execution bridge", () => {
 
   it("dispatches through the authenticated native OpenClaw ingress", () => {
     expect(script).toContain("http://127.0.0.1:8080/v1/chat/completions");
-    expect(script).toContain('Authorization: `Bearer ${gatewayToken}`');
+    expect(script).toContain("Authorization: `Bearer ${gatewayToken}`");
     expect(script).toContain('model: "openclaw"');
     expect(script).toContain("OPENCLAW_GATEWAY_TOKEN");
   });
 
-  it("gives tool-using NEO bus objectives a bounded five-minute execution window", () => {
-    expect(script).toContain("DEFAULT_NEO_DISPATCH_TIMEOUT_MS = 300_000");
+  it("gives tool-using NEO bus objectives a bounded fifteen-minute execution window", () => {
+    expect(script).toContain("DEFAULT_NEO_DISPATCH_TIMEOUT_MS = 900_000");
     expect(script).toContain("GEMINX_AGENT_BUS_NEO_DISPATCH_TIMEOUT_MS");
-    expect(script).toContain("Math.max(120_000, Math.min(300_000");
+    expect(script).toContain("Math.max(120_000, Math.min(930_000");
     expect(script).toContain("AbortSignal.timeout(neoDispatchTimeoutMs())");
   });
 
