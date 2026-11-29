@@ -1,6 +1,6 @@
-import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
-import path from "node:path";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
 
 const API_VERSION = "2022-11-28";
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -20,7 +20,10 @@ function env(name) {
 function repos() {
   const configured = env("GEMINX_AGENT_BUS_REPOS");
   if (!configured) return DEFAULT_REPOS;
-  const values = configured.split(",").map((value) => value.trim()).filter(Boolean);
+  const values = configured
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
   return values.length ? [...new Set(values)] : DEFAULT_REPOS;
 }
 
@@ -85,7 +88,9 @@ function atomicWrite(filePath, value) {
 
 function parseFields(body) {
   const fields = {};
-  const lines = String(body ?? "").replace(/\r/g, "").split("\n");
+  const lines = String(body ?? "")
+    .replace(/\r/g, "")
+    .split("\n");
   for (const line of lines) {
     const match = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
     if (!match) continue;
@@ -111,7 +116,19 @@ function validEnvelope(issue) {
   if (!correlationId || !SAFE_ID.test(correlationId)) return null;
   if (!sender || !SAFE_AGENT.test(sender)) return null;
   if (!recipient || !SAFE_AGENT.test(recipient)) return null;
-  if (!["SENT", "RECEIVED", "ACKNOWLEDGED", "STARTED", "RUNNING", "BLOCKED", "DONE", "COMPLETED"].includes(status)) return null;
+  if (
+    ![
+      "SENT",
+      "RECEIVED",
+      "ACKNOWLEDGED",
+      "STARTED",
+      "RUNNING",
+      "BLOCKED",
+      "DONE",
+      "COMPLETED",
+    ].includes(status)
+  )
+    return null;
 
   let commandPayload = {};
   if (fields.payload_b64) {
@@ -129,7 +146,8 @@ function validEnvelope(issue) {
     typeof commandPayload.command === "string" &&
     fields.command &&
     commandPayload.command !== fields.command
-  ) return null;
+  )
+    return null;
 
   return {
     messageId,
@@ -222,7 +240,8 @@ function buildMessage(repo, issue, envelope) {
   if (!envelope) return null;
   const issueNumber = Number(issue.number);
   const issueUrl = typeof issue.html_url === "string" ? issue.html_url : null;
-  const createdAt = typeof issue.created_at === "string" ? issue.created_at : new Date().toISOString();
+  const createdAt =
+    typeof issue.created_at === "string" ? issue.created_at : new Date().toISOString();
   return {
     message_id: envelope.messageId,
     correlation_id: envelope.correlationId,
@@ -255,7 +274,9 @@ function ingestIssue(repo, issue, envelope) {
 
   atomicWrite(filePath, message);
   const issueNumber = Number(issue.number);
-  console.log(`[agent-message-bus] action=queued repo=${repo} issue=${Number.isSafeInteger(issueNumber) ? issueNumber : "unknown"} message_id=${message.message_id} sender=${message.sender} recipient=${message.recipient} command=${message.payload.command}`);
+  console.log(
+    `[agent-message-bus] action=queued repo=${repo} issue=${Number.isSafeInteger(issueNumber) ? issueNumber : "unknown"} message_id=${message.message_id} sender=${message.sender} recipient=${message.recipient} command=${message.payload.command}`,
+  );
   return { message, created: true };
 }
 
@@ -327,15 +348,18 @@ async function postIssueReceipt(repo, issueNumber, token, message, status, respo
     "command: AGENT_MESSAGE_BUS_RECEIPT_V1",
     `payload_b64: ${Buffer.from(JSON.stringify(receiptPayload), "utf8").toString("base64")}`,
   ].join("\n");
-  const response = await fetch(`https://api.github.com/repos/${repo}/issues/${issueNumber}/comments`, {
-    method: "POST",
-    headers: {
-      ...githubHeaders(token),
-      "Content-Type": "application/json",
+  const response = await fetch(
+    `https://api.github.com/repos/${repo}/issues/${issueNumber}/comments`,
+    {
+      method: "POST",
+      headers: {
+        ...githubHeaders(token),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body }),
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15_000) : undefined,
     },
-    body: JSON.stringify({ body }),
-    signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15_000) : undefined,
-  });
+  );
   if (!response.ok) throw new Error(`receipt_comment_http_${response.status}`);
 }
 
@@ -351,7 +375,9 @@ async function dispatchNeoMessage(repo, issue, token, message) {
 
   const gatewayToken = env("OPENCLAW_GATEWAY_TOKEN");
   if (!gatewayToken) {
-    console.log(`[agent-message-bus] action=dispatch_blocked message_id=${message.message_id} reason=gateway_token_missing`);
+    console.log(
+      `[agent-message-bus] action=dispatch_blocked message_id=${message.message_id} reason=gateway_token_missing`,
+    );
     return false;
   }
 
@@ -364,6 +390,11 @@ async function dispatchNeoMessage(repo, issue, token, message) {
   let terminalStatus = "BLOCKED";
   let terminalText = "";
   try {
+    if (message?.userInitiated !== true) {
+      terminalStatus = "SKIPPED_DETERMINISTIC";
+      terminalText = "Background bus poll blocked from calling LLM (userInitiated !== true).";
+      throw new Error(terminalText);
+    }
     const response = await fetch("http://127.0.0.1:8080/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -377,7 +408,10 @@ async function dispatchNeoMessage(repo, issue, token, message) {
         user: `agent-bus-${message.message_id}`,
         messages: [{ role: "user", content: promptForNeoBusMessage(message) }],
       }),
-      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(neoDispatchTimeoutMs()) : undefined,
+      signal:
+        typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(neoDispatchTimeoutMs())
+          : undefined,
     });
 
     if (!response.ok) {
@@ -398,19 +432,34 @@ async function dispatchNeoMessage(repo, issue, token, message) {
       response: terminalText,
       observed_at: new Date().toISOString(),
     });
-    console.log(`[agent-message-bus] action=executed message_id=${message.message_id} correlation_id=${message.correlation_id} status=${terminalStatus} attempts=${nextAttempts}`);
+    console.log(
+      `[agent-message-bus] action=executed message_id=${message.message_id} correlation_id=${message.correlation_id} status=${terminalStatus} attempts=${nextAttempts}`,
+    );
 
     try {
-      await postIssueReceipt(repo, Number(issue.number), token, message, terminalStatus, terminalText);
-      console.log(`[agent-message-bus] action=receipt_mirrored repo=${repo} issue=${Number(issue.number)} message_id=${message.message_id}`);
+      await postIssueReceipt(
+        repo,
+        Number(issue.number),
+        token,
+        message,
+        terminalStatus,
+        terminalText,
+      );
+      console.log(
+        `[agent-message-bus] action=receipt_mirrored repo=${repo} issue=${Number(issue.number)} message_id=${message.message_id}`,
+      );
     } catch (error) {
       const mirrorError = error instanceof Error ? error.message : String(error);
-      console.log(`[agent-message-bus] action=receipt_mirror_failed message_id=${message.message_id} error=${mirrorError.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`);
+      console.log(
+        `[agent-message-bus] action=receipt_mirror_failed message_id=${message.message_id} error=${mirrorError.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`,
+      );
     }
     return true;
   } catch (error) {
     const failure = error instanceof Error ? error.message : String(error);
-    console.log(`[agent-message-bus] action=dispatch_failed message_id=${message.message_id} attempt=${nextAttempts}/${MAX_DISPATCH_ATTEMPTS} error=${failure.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`);
+    console.log(
+      `[agent-message-bus] action=dispatch_failed message_id=${message.message_id} attempt=${nextAttempts}/${MAX_DISPATCH_ATTEMPTS} error=${failure.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`,
+    );
     if (nextAttempts >= MAX_DISPATCH_ATTEMPTS) {
       atomicWrite(receiptFile, {
         schema_version: "openclaw.neo-agent-message-bus-receipt.v1",
@@ -434,7 +483,7 @@ async function sweep() {
     ["GEMINX_REPO_ACCESS_TOKEN", env("GEMINX_REPO_ACCESS_TOKEN")],
     ["GH_TOKEN", env("GH_TOKEN")],
     ["GITHUB_TOKEN", env("GITHUB_TOKEN")],
-    ["GITHUB_PAT", env("GITHUB_PAT")]
+    ["GITHUB_PAT", env("GITHUB_PAT")],
   ];
   const selected = tokenCandidates.find(([, value]) => Boolean(value));
   const token = selected?.[1] ?? "";
@@ -459,7 +508,9 @@ async function sweep() {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.log(`[agent-message-bus] repo=${repo} error=${message.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`);
+      console.log(
+        `[agent-message-bus] repo=${repo} error=${message.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`,
+      );
     }
   }
   if (discovered > 0) console.log(`[agent-message-bus] sweep_queued=${discovered}`);
