@@ -1,5 +1,7 @@
 # AGENTS.MD
 
+DETERMINISTIC-FIRST & DEEPSEEK EFFICIENCY (HARD RULE): Always execute deterministic work (math, VAT, filtering, parsing, status checks, HTML/log pruning) in code at $0 token cost; reserve DeepSeek (deepseek-chat) strictly for reasoning/copywriting, with silent free-Gemini fallback on budget/402—never block valid work.
+
 Telegraph style. Root rules only. Read scoped `AGENTS.md` before subtree work.
 Skills own workflows; root owns hard policy and routing.
 
