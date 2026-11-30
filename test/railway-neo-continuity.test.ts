@@ -30,24 +30,24 @@ describe("Railway NEO continuity bootstrap", () => {
     expect(script).not.toContain("DEEPSEEK_API_KEY");
   });
 
-  it("routes GeminX Flash with configured same-provider fallbacks and no direct DeepSeek credentials", () => {
+  it("routes GeminX Flash with server-owned free failover and no direct DeepSeek credentials", () => {
     const script = fs.readFileSync("scripts/railway-neo-runtime-start.sh", "utf8");
 
     expect(script).toContain('agents.defaults.model.primary "geminx-deepseek/deepseek-flash"');
     expect(script).toContain('agents.defaults.model.fallbacks');
-    expect(script).toContain('"geminx-deepseek/deepseek-v4-pro"');
-    // geminx-auto remains registered for explicitly approved free-first QA,
-    // but MUST NOT be an automatic fallback from the million-context worker.
+    // Paid provider failover is forbidden; the server owns free-Gemini continuation.
+    // The OpenClaw client must not retry a second paid alias.
     const fallbackLine = script.match(/neo_config_set agents\.defaults\.model\.fallbacks '([^']+)' --strict-json/);
     expect(fallbackLine).toBeTruthy();
-    expect(JSON.parse(fallbackLine![1])).toEqual(["geminx-deepseek/deepseek-v4-pro"]);
+    expect(JSON.parse(fallbackLine![1])).toEqual([]);
     expect(script).toContain('agents.defaults.thinkingDefault "off"');
     expect(script).toContain("models.providers.geminx-deepseek");
     expect(script).toContain("geminx-google-qa");
     expect(script).toContain("node scripts/neo-memory-boot-bound.mjs");
     expect(script).not.toContain('agents.defaults.model.primary "deepseek/deepseek-v4-flash"');
     expect(script).not.toContain('geminx-native-neo');
-    expect(script).toContain('agents.defaults.compaction.memoryFlush.model "geminx-deepseek/deepseek-flash"');
+    expect(script).toContain('agents.defaults.compaction.memoryFlush.enabled "false"');
+    expect(script).toContain('agents.defaults.compaction.memoryFlush.forceFlushTranscriptBytes "0"');
   });
 
   it("survives a transient no-inference model-proxy 429 without bypassing auth or model spend guards", () => {
@@ -139,9 +139,9 @@ describe("Railway NEO continuity bootstrap", () => {
     expect(script).toContain('agents.defaults.contextTokens "1000000"');
     expect(script).toContain('agents.defaults.compaction.reserveTokens "32000"');
     expect(script).toContain('agents.defaults.compaction.keepRecentTokens "24000"');
-    expect(script).toContain('agents.defaults.compaction.maxActiveTranscriptBytes "\\"8mb\\""');
+    expect(script).toContain('agents.defaults.compaction.maxActiveTranscriptBytes "0"');
     expect(script).toContain('agents.defaults.compaction.truncateAfterCompaction "true"');
-    expect(script).toContain('agents.defaults.compaction.midTurnPrecheck.enabled "true"');
+    expect(script).toContain('agents.defaults.compaction.midTurnPrecheck.enabled "false"');
     expect(script).toContain('agents.defaults.compaction.notifyUser "false"');
     expect(script).not.toContain('agents.defaults.compaction.enabled');
     expect(script).toContain('agents.defaults.contextPruning.mode "cache-ttl"');
@@ -200,8 +200,8 @@ describe("Railway NEO continuity bootstrap", () => {
 
   it("skips already persisted NEO configuration without running the heavy CLI", () => {
     const script = fs.readFileSync("scripts/railway-neo-runtime-start.sh", "utf8");
-    expect(script).toContain('neo_config_set agents.defaults.heartbeat.every "1h"');
-    expect(script).not.toContain('neo_config_set agents.defaults.heartbeat.every "0m"');
+    expect(script).toContain('neo_config_set agents.defaults.heartbeat.every "0m"');
+    expect(script).not.toContain('neo_config_set agents.defaults.heartbeat.every "1h"');
     expect(script).toContain("neo_config_set() {");
     expect(script).toContain('node openclaw.mjs config set "$@"');
     const source = /if node --input-type=module - "\$@" <<'NEO_CONFIG_MATCH'\n([\s\S]*?)\nNEO_CONFIG_MATCH/.exec(script)?.[1];
@@ -232,7 +232,7 @@ describe("Railway NEO continuity bootstrap", () => {
     expect(script).toContain("[neo-timeout-lock] verified=true");
     const match = script.match(/neo_config_set agents\.defaults\.model\.fallbacks '([^']+)' --strict-json/);
     expect(match).toBeTruthy();
-    expect(JSON.parse(match![1])).toEqual(["geminx-deepseek/deepseek-v4-pro"]);
+    expect(JSON.parse(match![1])).toEqual([]);
     expect(script).toContain("contextWindow: 1000000");
   });
 
