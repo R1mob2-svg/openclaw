@@ -1,0 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+export type GeminxTurnContext = { id: string; startedAtMs: number; userInitiated: true };
+const context = new AsyncLocalStorage<GeminxTurnContext | undefined>();
+export function withGeminxTurnContext<T>(turn: GeminxTurnContext | undefined, run: () => T): T {
+  return context.run(turn, run);
+}
+export function geminxTurnHeaders(): Record<string, string> {
+  const turn = context.getStore();
+  return turn ? {
+    "x-geminx-user-initiated": "true",
+    "x-geminx-turn-id": turn.id,
+    "x-geminx-turn-started-at": String(turn.startedAtMs)
+  } : {};
+}
