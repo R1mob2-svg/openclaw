@@ -179,8 +179,9 @@ describe("Railway NEO continuity bootstrap", () => {
     expect(agents).toContain("COMPLETE THE OUTCOME, NOT THE CEREMONY");
     expect(agents).toContain("REPAIR IN THE SAME RUN");
     expect(agents).toContain("PROFILE FIDELITY");
-    expect(agents).toContain("DeepSeek V4.1 Flash as the default");
-    expect(agents).toContain("geminx-deepseek/deepseek-v4-pro");
+    expect(agents).toContain("Interactive deepseek-chat, thinking off");
+    expect(agents).toContain("R1mob2-svg/global-agent-brain/main:Agents/NEO/OPERATING_RULES.md");
+    expect(agents).not.toContain("geminx-deepseek/deepseek-v4-pro");
     expect(agents).toContain("Do not treat transport, auth, timeout, rate-limit or billing failure as evidence");
   });
   it("pins supported Google GA image model names instead of retired June 2026 previews", () => {
