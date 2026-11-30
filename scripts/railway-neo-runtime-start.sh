@@ -533,6 +533,41 @@ try {
 console.log("[neo-runtime-parity] " + JSON.stringify(result));
 NEO_RAILWAY_PARITY
 
+# Owner 2026-11-30: the existing NEO scheduled QA lane exhausted DeepSeek balance
+# (402, next=none). Use the already guarded free Google QA alias for this exact
+# job, never the paid fallback. Leave all interactive/mutating model defaults
+# unchanged. The job store is updated before the gateway opens, not during a turn.
+node - <<'NEO_AMBUSH_CRON_FREE'
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const JSON5 = require("json5");
+const root = process.env.OPENCLAW_STATE_DIR || path.join(os.homedir(), ".openclaw");
+const cfg = JSON5.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH || path.join(root,"openclaw.json"),"utf8"));
+const configured = cfg.cron?.store;
+const file = typeof configured === "string" && configured.trim()
+  ? path.resolve(configured.replace(/^~(?=\/)/,os.homedir()))
+  : path.join(root,"cron","jobs.json");
+const id = "1d1d223d-34cc-48a7-9d48-87e487c54f28";
+const model = "geminx-deepseek/geminx-google-qa";
+try {
+ const doc = JSON5.parse(fs.readFileSync(file,"utf8"));
+ const jobs = Array.isArray(doc.jobs) ? doc.jobs.filter(j=>j.id===id) : [];
+ if (jobs.length!==1 || jobs[0].payload?.kind!=="agentTurn") throw Error("EXISTING_QA_CRON_NOT_FOUND");
+ const job=jobs[0];
+ const changed=job.payload.model!==model || !Array.isArray(job.payload.fallbacks) || job.payload.fallbacks.length!==0;
+ if(changed){
+  job.payload={...job.payload,model,fallbacks:[],thinking:"off"};
+  const tmp=file+"."+process.pid+".ambush.tmp",fd=fs.openSync(tmp,"wx",0o600);
+  try{fs.writeFileSync(fd,JSON.stringify(doc,null,2)+"\n");fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+  fs.renameSync(tmp,file);
+ }
+ const readback=JSON5.parse(fs.readFileSync(file,"utf8")).jobs.find(j=>j.id===id);
+ if(readback?.payload?.model!==model || readback.payload.fallbacks?.length!==0)throw Error("QA_CRON_READBACK_FAILED");
+ console.log("[neo-ambush-cron] "+JSON.stringify({ok:true,job_id:id,model,paid_fallbacks:0,changed,enabled:readback.enabled!==false}));
+}catch(e){console.warn("[neo-ambush-cron] "+JSON.stringify({ok:false,job_id:id,code:/^[A-Z_]+$/.test(e.message)?e.message:"CRON_STORE_UNAVAILABLE"}));}
+NEO_AMBUSH_CRON_FREE
+
 # GitHub issue bus is a durable coordination ingress for NEO. Run it as a
 # sidecar in the same container so AGENT_MESSAGE_BUS envelopes are actually
 # materialized into the persistent OpenClaw runtime instead of sitting unread.
