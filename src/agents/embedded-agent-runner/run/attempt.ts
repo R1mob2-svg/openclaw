@@ -3037,6 +3037,18 @@ export async function runEmbeddedAttempt(
             ReturnType<typeof innerStreamFn>
           >;
         }
+        // Only the authenticated user-run path may obtain inference at the GeminX bridge.
+        if (params.provider === "geminx-deepseek") {
+          const initiated = params.trigger === "user";
+          return innerStreamFn(model, context, {
+            ...options,
+            headers: {
+              ...options?.headers,
+              "x-geminx-user-initiated": initiated ? "true" : "false",
+              "x-geminx-turn-id": params.runId,
+            },
+          });
+        }
         return innerStreamFn(model, context, options);
       };
 
