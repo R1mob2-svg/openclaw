@@ -1,3 +1,4 @@
+import { geminxTurnHeaders } from "../../../gateway/geminx-turn-context.js";
 /**
  * Orchestrates one embedded-agent attempt from prompt setup through stream result.
  */
@@ -3036,6 +3037,11 @@ export async function runEmbeddedAttempt(
           return createYieldAbortedResponse(model) as unknown as Awaited<
             ReturnType<typeof innerStreamFn>
           >;
+        }
+        if (model.provider === "geminx-deepseek") {
+          return innerStreamFn(model, context, { ...options, headers: {
+            ...options?.headers, ...geminxTurnHeaders()
+          } });
         }
         return innerStreamFn(model, context, options);
       };

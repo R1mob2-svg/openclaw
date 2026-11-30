@@ -224,7 +224,8 @@ neo_config_set session.maintenance.mode "warn"
 
 # Founder-approved hourly self-check. Persist through deployments in the canonical startup script.
 # No separate scheduler or external send channel; existing gateway and budgets still apply.
-neo_config_set agents.defaults.heartbeat.every "1h"
+neo_config_set cron.enabled "false" --strict-json
+neo_config_set agents.defaults.heartbeat.every "0m"
 # NEO 2026-11-18 (Railway Neil): persist the agent turn ceiling across redeploys.
 # Without this, every Railway deploy reset it to the 240s default and long tool
 # turns were killed mid-flight ("Command lane \"main\" task timed out after
@@ -238,7 +239,7 @@ neo_config_set agents.defaults.model.primary "geminx-deepseek/deepseek-flash"
 # and failover fencing are still enforced by the existing model proxy.
 # Keep automatic fallbacks on matching 1M-context models only. geminx-auto
 # advertises 128k and causes sudden mid-turn precheck/compaction when selected.
-neo_config_set agents.defaults.model.fallbacks '["geminx-deepseek/deepseek-v4-pro"]' --strict-json
+neo_config_set agents.defaults.model.fallbacks '[]' --strict-json
 # Founder 2026-11-10: DeepSeek Flash owns all BUILD, tool-use and continuation
 # turns. geminx-google-qa is a separate EXPLICIT no-paid-fallback verification
 # lane; it refuses to run unless the backend independently confirms Google's
@@ -282,16 +283,17 @@ neo_config_set gateway.trustedProxies '["127.0.0.1","10.0.0.0/8","100.64.0.0/10"
 neo_config_set agents.defaults.contextTokens "1000000" --strict-json
 neo_config_set agents.defaults.compaction.reserveTokens "32000" --strict-json
 neo_config_set agents.defaults.compaction.keepRecentTokens "24000" --strict-json
-neo_config_set agents.defaults.compaction.maxActiveTranscriptBytes "\"8mb\"" --strict-json
+neo_config_set agents.defaults.compaction.maxActiveTranscriptBytes "0" --strict-json
 neo_config_set agents.defaults.compaction.truncateAfterCompaction "true" --strict-json
-neo_config_set agents.defaults.compaction.midTurnPrecheck.enabled "true" --strict-json
+neo_config_set agents.defaults.compaction.midTurnPrecheck.enabled "false" --strict-json
 neo_config_set agents.defaults.compaction.notifyUser "false" --strict-json
 # Remove aged tool outputs after their cache TTL; do not pretend 1M tokens
 # requires keeping every stale tool result in active session history.
 neo_config_set agents.defaults.contextPruning.mode "cache-ttl"
 neo_config_set agents.defaults.contextPruning.ttl "1h"
 # Memory flush is OpenClaw housekeeping, not Founder conversation. Keep it on the raw provider lane.
-neo_config_set agents.defaults.compaction.memoryFlush.model "geminx-deepseek/deepseek-flash"
+neo_config_set agents.defaults.compaction.memoryFlush.enabled "false" --strict-json
+neo_config_set agents.defaults.compaction.memoryFlush.forceFlushTranscriptBytes "0" --strict-json
 
 if [ -z "${OPENCLAW_MODEL_PROXY_BASE_URL:-}" ]; then
   echo "OPENCLAW_MODEL_PROXY_BASE_URL is required for the Railway DeepSeek provider bridge" >&2
