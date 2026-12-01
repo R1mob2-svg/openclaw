@@ -1022,6 +1022,17 @@ export async function resolveApiKeyForProvider(params: {
   modelApi?: string;
 }): Promise<ResolvedProviderAuth> {
   const { provider, cfg, profileId, preferredProfile } = params;
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
+    const normalized = normalizeProviderId(provider);
+    const configuredBase = resolveProviderConfig(cfg, provider)?.baseUrl?.replace(/\/+$/, "");
+    const proxyBase = process.env.OPENCLAW_MODEL_PROXY_BASE_URL?.trim().replace(/\/+$/, "");
+    if (normalized === "geminx-deepseek") {
+      const token = process.env.OPENCLAW_GATEWAY_TOKEN?.trim();
+      if (!proxyBase || !configuredBase || configuredBase !== proxyBase || !token || /api\.deepseek\.com/i.test(proxyBase)) throw new Error("NEO_GUARDED_PROXY_AUTH_REQUIRED");
+      return { apiKey: token, source: "env:OPENCLAW_GATEWAY_TOKEN", mode: "api-key" };
+    }
+    if (normalized === "deepseek" || /api\.deepseek\.com/i.test(configuredBase ?? "")) throw new Error("NEO_DIRECT_DEEPSEEK_DISABLED");
+  }
   const agentDir = params.agentDir?.trim() || (cfg ? resolveDefaultAgentDir(cfg) : undefined);
   let scopedStore: AuthProfileStore | undefined = params.store;
 
@@ -1529,6 +1540,13 @@ export async function getApiKeyForModel(params: {
   lockedProfile?: boolean;
   credentialPrecedence?: ProviderCredentialPrecedence;
 }): Promise<ResolvedProviderAuth> {
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
+    const provider = normalizeProviderId(params.model.provider);
+    const base = params.model.baseUrl?.replace(/\/+$/, "");
+    const expected = process.env.OPENCLAW_MODEL_PROXY_BASE_URL?.trim().replace(/\/+$/, "");
+    if (provider === "geminx-deepseek" && (!expected || base !== expected)) throw new Error("NEO_GUARDED_PROXY_URL_REQUIRED");
+    if (provider !== "geminx-deepseek" && (provider === "deepseek" || /^deepseek(?:[-/]|$)/i.test(params.model.id) || /api\.deepseek\.com/i.test(base ?? ""))) throw new Error("NEO_DIRECT_DEEPSEEK_DISABLED");
+  }
   return resolveApiKeyForProvider({
     provider: params.model.provider,
     cfg: params.cfg,

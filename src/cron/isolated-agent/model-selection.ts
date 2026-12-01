@@ -70,6 +70,13 @@ function formatCronPayloadModelRejection(params: {
 export async function resolveCronModelSelection(
   params: ResolveCronModelSelectionParams,
 ): Promise<ResolveCronModelSelectionResult> {
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
+    const payload = params.payload;
+    if (process.env.OPENCLAW_NEO_FREE_QA_READY !== "1" || payload.kind !== "agentTurn" || payload.model !== "geminx-deepseek/geminx-google-qa" || !Array.isArray(payload.fallbacks) || payload.fallbacks.length !== 0 || payload.thinking !== "off") {
+      return { ok: false, error: "NEO_CRON_FREE_ONLY_ADMISSION_DENIED" };
+    }
+    return { ok: true, provider: "geminx-deepseek", model: "geminx-google-qa", modelSource: "payload" };
+  }
   const resolvedDefault = resolveConfiguredModelRef({
     cfg: params.cfgWithAgentDefaults,
     defaultProvider: DEFAULT_PROVIDER,

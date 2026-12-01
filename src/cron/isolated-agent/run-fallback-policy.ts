@@ -17,6 +17,7 @@ export function resolveCronFallbacksOverride(params: {
   useSubagentFallbacks?: boolean;
   inheritDefaultFallbacksForAgentStringModel?: boolean;
 }): string[] | undefined {
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") return [];
   const payload = params.job.payload.kind === "agentTurn" ? params.job.payload : undefined;
   const payloadFallbacks = Array.isArray(payload?.fallbacks) ? payload.fallbacks : undefined;
   const hasCronPayloadModelOverride =

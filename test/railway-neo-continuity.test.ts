@@ -27,7 +27,9 @@ describe("Railway NEO continuity bootstrap", () => {
     expect(script).toContain('"deepseek-v4-pro"');
     expect(script).toContain('"openai-completions"');
     expect(script).toContain("authHeader: true");
-    expect(script).not.toContain("DEEPSEEK_API_KEY");
+    expect(script).toContain("unset DEEPSEEK_API_KEY");
+    expect(script).toContain("OPENCLAW_NEO_PROXY_ONLY=1");
+    expect(script).not.toContain("NEO_AMBUSH_CRON_FREE");
   });
 
   it("routes GeminX Flash with server-owned free failover and no direct DeepSeek credentials", () => {
