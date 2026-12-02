@@ -439,6 +439,7 @@ export async function appendSessionTranscriptMessage<TMessage>(
 
 export type AppendSessionTranscriptEventParams = {
   config?: OpenClawConfig;
+  durable?: boolean;
   event: unknown;
   transcriptPath: string;
 };
@@ -491,7 +492,7 @@ async function appendSessionTranscriptEventLocked(
 ): Promise<{ serializedEntry: string }> {
   await fs.mkdir(path.dirname(params.transcriptPath), { recursive: true });
   const serializedEvent = serializeJsonlEntry(params.event);
-  await appendSerializedJsonlEntry(params.transcriptPath, serializedEvent);
+  await appendSerializedJsonlEntry(params.transcriptPath, serializedEvent, { durable: params.durable });
   return { serializedEntry: serializedEvent.slice(0, -1) };
 }
 

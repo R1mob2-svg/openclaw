@@ -13,6 +13,8 @@ import {
 export type FollowupQueueState = {
   items: FollowupRun[];
   draining: boolean;
+  /** Prevent automatic replays or successor drain after an uncertain owner run. */
+  interruption?: { turnId: string; receiptPersisted: boolean };
   lastEnqueuedAt: number;
   mode: QueueMode;
   debounceMs: number;

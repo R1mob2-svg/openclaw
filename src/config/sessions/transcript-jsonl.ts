@@ -90,6 +90,7 @@ export async function appendJsonlEntry(filePath: string, entry: unknown): Promis
 export async function appendSerializedJsonlEntry(
   filePath: string,
   serializedEntry: string,
+  options?: { durable?: boolean },
 ): Promise<void> {
   const handle = await fs.open(filePath, "a+", 0o600);
   try {
@@ -101,6 +102,7 @@ export async function appendSerializedJsonlEntry(
       prefixNewline = bytesRead === 1 && lastByte[0] !== 0x0a;
     }
     await handle.appendFile(`${prefixNewline ? "\n" : ""}${serializedEntry}`, "utf-8");
+    if (options?.durable) await handle.sync();
   } finally {
     await handle.close();
   }

@@ -1,9 +1,12 @@
 // Tests queue drain restart behavior when follow-up runs chain together.
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { geminxTurnHeaders, withGeminxTurnContext } from "../../gateway/geminx-turn-context.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { enqueueFollowupRun, FollowupRunDeferredError, scheduleFollowupDrain } from "./queue.js";
+import { clearFollowupQueue, enqueueFollowupRun, FollowupRunDeferredError, getFollowupQueueDepth, scheduleFollowupDrain } from "./queue.js";
 import {
   createDeferred,
   createQueueTestRun as createRun,
@@ -13,6 +16,71 @@ import {
 installQueueRuntimeErrorSilencer();
 
 describe("followup queue drain restart after idle window", () => {
+  it("retains the failed owner objective and dependent successors after a returned native failure", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "neo-interrupted-queue-"));
+    const file = path.join(root, "session.jsonl");
+    const key = "neo-interrupted-owner-queue";
+    const settings: QueueSettings = { mode: "followup", debounceMs: 0, cap: 50 };
+    const executed: string[] = [];
+    try {
+      await fs.writeFile(file, JSON.stringify({ type: "session", version: 3, id: "sess", timestamp: new Date().toISOString(), cwd: root }) + "\n");
+      for (const [id, prompt] of [["neo-ui-first", "Reconcile existing mutation"], ["neo-ui-second", "Dependent work"], ["neo-ui-third", "Verify result"]]) {
+        const item = createRun({ prompt, messageId: id });
+        item.run.sessionFile = file;
+        withGeminxTurnContext({ id, startedAtMs: Date.now(), userInitiated: true }, () => enqueueFollowupRun(key, item, settings));
+      }
+      scheduleFollowupDrain(key, async (item) => {
+        executed.push(item.prompt);
+        item.nativeInterruption = { reason: "fixture provider rejection", runId: "run-first" };
+      });
+      await vi.waitFor(async () => {
+        const rows = (await fs.readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+        expect(rows.at(-1)).toMatchObject({
+          type: "neo_queue_interruption", state: "interrupted", runId: "run-first",
+          reason: "fixture provider rejection",
+          failed: { turnId: "neo-ui-first", objective: "Reconcile existing mutation" },
+          held: [{ turnId: "neo-ui-second", objective: "Dependent work" }, { turnId: "neo-ui-third", objective: "Verify result" }],
+        });
+      });
+      scheduleFollowupDrain(key, async (item) => { executed.push(item.prompt); });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(executed).toEqual(["Reconcile existing mutation"]);
+      expect(getFollowupQueueDepth(key)).toBe(3);
+    } finally {
+      clearFollowupQueue(key);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not replay or advance an owner run when its failure receipt cannot be saved", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "neo-missing-transcript-"));
+    const key = "neo-interruption-persistence-failure";
+    const settings: QueueSettings = { mode: "followup", debounceMs: 0, cap: 50 };
+    const executed: string[] = [];
+    const called = createDeferred<void>();
+    try {
+      for (const id of ["neo-ui-failed", "neo-ui-held"]) {
+        const item = createRun({ prompt: id, messageId: id });
+        item.run.sessionFile = path.join(root, "missing.jsonl");
+        withGeminxTurnContext({ id, startedAtMs: Date.now(), userInitiated: true }, () => enqueueFollowupRun(key, item, settings));
+      }
+      scheduleFollowupDrain(key, async (item) => {
+        executed.push(item.prompt);
+        called.resolve();
+        throw new Error("fixture transport failure");
+      });
+      await called.promise;
+      await new Promise(resolve => setTimeout(resolve, 30));
+      scheduleFollowupDrain(key, async (item) => { executed.push(item.prompt); });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(executed).toEqual(["neo-ui-failed"]);
+      expect(getFollowupQueueDepth(key)).toBe(2);
+    } finally {
+      clearFollowupQueue(key);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("preserves distinct foreground identities and clears inherited context for background work", async () => {
     const key = "neo-queued-provenance";
     const settings: QueueSettings = { mode: "collect", debounceMs: 0, cap: 50 };

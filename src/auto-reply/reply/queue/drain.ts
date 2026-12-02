@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { resolveStorePath } from "../../../config/sessions.js";
 import { withGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { appendSessionTranscriptEvent } from "../../../config/sessions/transcript-append.js";
+import { redactSecrets } from "../../../logging/redact.js";
 // Drains queued follow-up runs while preserving route and session identity.
 import {
   channelRouteCompactKey,
@@ -680,6 +683,10 @@ export function scheduleFollowupDrain(
   runFollowup: (run: FollowupRun) => Promise<void>,
 ): void {
   const existingQueue = FOLLOWUP_QUEUES.get(key);
+  if (existingQueue?.interruption) {
+    // The original run may already have mutated external state. No automatic replay.
+    return;
+  }
   if (existingQueue?.draining) {
     // The active drain keeps its current callback, but deferred retries must
     // use the latest session/runtime context supplied by the finishing run.
@@ -691,8 +698,68 @@ export function scheduleFollowupDrain(
     return;
   }
   const callback = FOLLOWUP_RUN_CALLBACKS.get(key) ?? runFollowup;
-  const effectiveRunFollowup = (item: FollowupRun) =>
-    withGeminxTurnContext(item.run.geminxTurnContext, () => callback(item));
+  const effectiveRunFollowup = async (item: FollowupRun) => {
+    try {
+      await withGeminxTurnContext(item.run.geminxTurnContext, () => callback(item));
+      if (item.nativeInterruption) {
+        throw new Error(item.nativeInterruption.reason);
+      }
+    } catch (error) {
+      const turn = item.run.geminxTurnContext;
+      if (!turn?.id.startsWith("neo-ui-") || isFollowupRunDeferredError(error)) {
+        throw error;
+      }
+      // Hold the existing queue before awaiting storage. Do not replay uncertain
+      // mutations, including after a later kick from another inbound message.
+      const interruption = { turnId: turn.id, receiptPersisted: false };
+      queue.interruption = interruption;
+      const sessionId = item.nativeInterruption?.sessionId ?? item.run.sessionId;
+      const sessionFile = item.nativeInterruption?.sessionFile ?? item.run.sessionFile;
+      const describe = (entry: FollowupRun) => ({
+        turnId: entry.run.geminxTurnContext?.id,
+        messageId: entry.messageId,
+        enqueuedAt: entry.enqueuedAt,
+        objective: redactSecrets(entry.transcriptPrompt ?? entry.prompt),
+        hasAttachments: Boolean(entry.images?.length),
+      });
+      try {
+        // Use the existing transcript owner to preserve the user's input, then
+        // append a non-model-visible interruption event using its writer/lock.
+        if (item.userTurnTranscriptRecorder && !item.userTurnTranscriptRecorder.isBlocked()) {
+          await item.userTurnTranscriptRecorder.persistFallback();
+        }
+        if ((await fs.stat(sessionFile)).size === 0) {
+          throw new Error("NEO_QUEUE_TRANSCRIPT_EMPTY");
+        }
+        await appendSessionTranscriptEvent({
+          transcriptPath: sessionFile,
+          config: item.run.config,
+          durable: true,
+          event: {
+            type: "neo_queue_interruption",
+            timestamp: new Date().toISOString(),
+            state: "interrupted",
+            sessionId,
+            runId: item.nativeInterruption?.runId,
+            provider: item.run.provider,
+            model: item.run.model,
+            reason: redactSecrets(error instanceof Error ? error.message : String(error)),
+            failed: describe(item),
+            held: queue.items
+              .filter((entry) => entry !== item &&
+                entry.run.sessionId === item.run.sessionId &&
+                entry.run.geminxTurnContext?.id.startsWith("neo-ui-"))
+              .map(describe),
+            recovery: "reconcile_existing_tool_mutations_before_resume",
+          },
+        });
+        interruption.receiptPersisted = true;
+      } catch {
+        defaultRuntime.error?.("NEO_QUEUE_INTERRUPTION_RECEIPT_UNAVAILABLE: queue retained; no replay");
+      }
+      throw error;
+    }
+  };
   // Cache callback only when a drain actually starts. Avoid keeping stale
   // callbacks around from finalize calls where no queue work is pending.
   rememberFollowupDrainCallback(key, callback);
@@ -804,7 +871,10 @@ export function scheduleFollowupDrain(
     } finally {
       queue.draining = false;
       const hasPendingQueueWork = queue.items.length > 0 || queue.droppedCount > 0;
-      if (retryDeferred && hasPendingQueueWork) {
+      if (queue.interruption) {
+        // Retain the failed head and successors. No automatic retry can prove
+        // that earlier tool mutations were not already applied.
+      } else if (retryDeferred && hasPendingQueueWork) {
         scheduleFollowupDrain(key, callback);
       } else if (!hasPendingQueueWork) {
         // Only remove the map entry if it still points to this queue instance.
