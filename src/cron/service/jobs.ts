@@ -426,13 +426,8 @@ export function neoCronLane(job: CronJob): "normal" | "maintenance" | "free_qa" 
   if (process.env.OPENCLAW_NEO_PROXY_ONLY !== "1") return "normal";
   if (job.name === "neo-volume-selfcheck" && job.id.startsWith("f4b7ff42-")) return "maintenance";
   if (isNeoBghlWatchdog(job)) return "maintenance";
-  const payload = job.payload;
-  if (process.env.OPENCLAW_NEO_FREE_QA_READY === "1" &&
-      job.id === "1d1d223d-34cc-48a7-9d48-87e487c54f28" && !isNeoBghlWatchdog(job) &&
-      job.sessionTarget === "isolated" && payload.kind === "agentTurn" &&
-      payload.model === "geminx-deepseek/geminx-google-qa" &&
-      Array.isArray(payload.fallbacks) && payload.fallbacks.length === 0 &&
-      payload.thinking === "off" && job.delivery?.mode === "none") return "free_qa";
+  // The former QA allowlist pointed to this watchdog's ID. Do not run
+  // any alternate payload for that ID, or invent an unverified QA job.
   return "blocked";
 }
 
