@@ -1,6 +1,7 @@
 // Chat gateway methods implement chat.send/history/abort/inject/metadata and
 // bridge UI RPCs to agent dispatch, transcripts, media, and streaming state.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -3901,11 +3902,22 @@ export const chatHandlers: GatewayRequestHandlers = {
         }
         emitServerTiming("first-assistant-event", undefined, dispatchStartedAtMs);
       };
+      // Only an authenticated operator UI chat, not an injected system event or
+      // routed delivery, can establish a foreground model-proxy turn.
+      const trustedTurn: GeminxTurnContext | undefined =
+        isOperatorUiClient(clientInfo) &&
+        !p.systemInputProvenance &&
+        !p.systemProvenanceReceipt &&
+        !suppressCommandInterpretation &&
+        !explicitOriginResult.value &&
+        p.deliver !== true
+          ? { id: `neo-ui-${randomUUID()}`, startedAtMs: Date.now(), userInitiated: true }
+          : undefined;
       void measureDiagnosticsTimelineSpan(
         "gateway.chat_send.dispatch_inbound",
         async () => {
           applyChatSendManagedMediaFields(ctx, await pluginBoundMediaFieldsPromise);
-          const dispatchResult = await dispatchInboundMessage({
+          const dispatchResult = await withGeminxTurnContext(trustedTurn, () => dispatchInboundMessage({
             ctx,
             cfg,
             dispatcher,
@@ -3989,7 +4001,7 @@ export const chatHandlers: GatewayRequestHandlers = {
                 );
               },
             },
-          });
+          }));
           if (dispatchResult.beforeAgentRunBlocked === true) {
             userTurnRecorder.markBlocked();
           }
