@@ -20,6 +20,8 @@ function sendStateLabel(item: ChatQueueItem): string | null {
       return "Sending";
     case "waiting-reconnect":
       return "Waiting for reconnect";
+    case "waiting-recovery":
+      return "Held after interruption";
     case "failed":
       return "Failed";
     default:
@@ -55,7 +57,7 @@ export function renderChatQueue(props: ChatQueueProps) {
                   : nothing}
               </div>
               <div class="chat-queue__actions">
-                ${item.sendState === "failed" && props.onQueueRetry
+                ${(item.sendState === "failed" || item.sendState === "waiting-recovery") && props.onQueueRetry && !item.localCommandName
                   ? html`
                       <button
                         class="btn chat-queue__retry"

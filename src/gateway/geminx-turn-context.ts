@@ -4,6 +4,11 @@ const context = new AsyncLocalStorage<GeminxTurnContext | undefined>();
 export function withGeminxTurnContext<T>(turn: GeminxTurnContext | undefined, run: () => T): T {
   return context.run(turn, run);
 }
+/** Internal server provenance captured before deferred execution. */
+export function captureGeminxTurnContext(): GeminxTurnContext | undefined {
+  const turn = context.getStore();
+  return turn ? { ...turn } : undefined;
+}
 export function geminxTurnHeaders(): Record<string, string> {
   const turn = context.getStore();
   return turn ? {

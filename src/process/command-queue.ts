@@ -1,4 +1,5 @@
 // Command queue serializes and limits process execution for shared command lanes.
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   diagnosticLogger as diag,
   logLaneDequeue,
@@ -432,9 +433,12 @@ export function enqueueCommandInLane<T>(
   const cleaned = normalizeLane(lane);
   const warnAfterMs = opts?.warnAfterMs ?? 2_000;
   const state = getLaneState(cleaned);
+  // The pump can run under the previous task's async context. Bind each
+  // task to its own admission context, including an empty background context.
+  const runInAdmissionContext = AsyncLocalStorage.snapshot();
   return new Promise<T>((resolve, reject) => {
     enqueueLaneEntry(state, {
-      task: () => task(),
+      task: () => runInAdmissionContext(task),
       resolve: (value) => resolve(value as T),
       reject,
       enqueuedAt: Date.now(),

@@ -6,6 +6,7 @@ import {
 } from "../../../src/gateway/events.js";
 import {
   clearPendingQueueItemsForRun,
+  holdQueuedChatAfterInterruption,
   createChatSessionsLoadOverrides,
   flushChatQueueForEvent,
   hasReconnectableQueuedChatSends,
@@ -1020,6 +1021,15 @@ function handleTerminalChatEvent(
       });
     }
   }
+  if (state !== "final") {
+    holdQueuedChatAfterInterruption(
+      host as unknown as Parameters<typeof holdQueuedChatAfterInterruption>[0],
+      host.sessionKey,
+      runId,
+    );
+    resetToolStream(toolHost);
+    return false;
+  }
   // Reload history when tools were used only if the terminal event did not carry
   // a renderable assistant message. Source-reply finals already contain the UI
   // response; an immediate transcript reload replaces the optimistic user bubble
@@ -1124,8 +1134,19 @@ function flushChatQueueAfterSessionRunReconcile(
     host as unknown as Parameters<typeof clearPendingQueueItemsForRun>[0],
     runId,
   );
-  const flushQueue = () =>
-    void flushChatQueueForEvent(host as unknown as Parameters<typeof flushChatQueueForEvent>[0]);
+  const interrupted = result.applied && result.clearedChatRunStatus?.phase === "interrupted";
+  if (interrupted) {
+    holdQueuedChatAfterInterruption(
+      host as unknown as Parameters<typeof holdQueuedChatAfterInterruption>[0],
+      host.sessionKey,
+      runId,
+    );
+  }
+  const flushQueue = () => {
+    if (!interrupted) {
+      void flushChatQueueForEvent(host as unknown as Parameters<typeof flushChatQueueForEvent>[0]);
+    }
+  };
   const publishRunStatus = () => {
     if (!result.applied || !result.clearedChatRunStatus || host.chatRunId) {
       return;

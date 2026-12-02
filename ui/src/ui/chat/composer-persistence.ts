@@ -204,6 +204,7 @@ function serializeQueueItem(item: ChatQueueItem): ChatQueueItem | null {
   }
   const sendState =
     item.sendState === "failed" ||
+    item.sendState === "waiting-recovery" ||
     item.sendState === "waiting-reconnect" ||
     item.sendState === "waiting-model"
       ? item.sendState
@@ -263,7 +264,7 @@ function normalizeQueueItem(value: unknown): ChatQueueItem | null {
   if (refreshSessions !== undefined) {
     item.refreshSessions = refreshSessions;
   }
-  if (entry.sendState === "failed" || entry.sendState === "waiting-reconnect") {
+  if (entry.sendState === "failed" || entry.sendState === "waiting-reconnect" || entry.sendState === "waiting-recovery") {
     item.sendState = entry.sendState;
   } else if (entry.sendState === "waiting-model") {
     item.sendState = "failed";

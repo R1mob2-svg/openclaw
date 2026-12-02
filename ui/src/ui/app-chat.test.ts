@@ -3165,3 +3165,26 @@ afterAll(() => {
   vi.doUnmock("./app-last-active-session.ts");
   vi.resetModules();
 });
+
+
+describe("queue interruption continuity", () => {
+  it("holds unsent successors without replaying accepted work", async () => {
+    const { holdQueuedChatAfterInterruption, flushChatQueueForEvent } = await import("./app-chat.ts");
+    const request = vi.fn();
+    const host = makeHost({
+      client: { request } as unknown as ChatHost["client"],
+      chatQueue: [
+        { id: "next", text: "Finish prerequisite first", createdAt: 1, sendRunId: "queued-run", sendAttempts: 0 },
+        { id: "accepted", text: "Already admitted", createdAt: 2, sendRunId: "accepted-run", sendState: "waiting-reconnect" },
+      ],
+    });
+    holdQueuedChatAfterInterruption(host, host.sessionKey, "failed-run");
+    expect(host.chatQueue[0]).toMatchObject({ id: "next", sendRunId: "queued-run", sendState: "waiting-recovery" });
+    expect(host.chatQueue[0].sendError).toContain("failed-run");
+    expect(host.chatQueue[1]).toMatchObject({ id: "accepted", sendRunId: "accepted-run" });
+    host.chatQueue = [host.chatQueue[0]];
+    await flushChatQueueForEvent(host);
+    expect(request).not.toHaveBeenCalled();
+    expect(host.chatQueue).toHaveLength(1);
+  });
+});

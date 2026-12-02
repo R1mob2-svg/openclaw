@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { resolveStorePath } from "../../../config/sessions.js";
+import { withGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 // Drains queued follow-up runs while preserving route and session identity.
 import {
@@ -133,6 +134,7 @@ export function resolveFollowupDeliveryContextKey(run: FollowupRun): string {
     run.originatingReplyToMode ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
     resolveFollowupAuthorizationKey(execution),
+    execution.geminxTurnContext?.id ?? "",
     normalizeOptionalString(execution.runtimePolicySessionKey ?? execution.sessionKey) ?? "",
     execution.messageProvider ?? "",
     execution.chatType ?? "",
@@ -240,6 +242,7 @@ function hasCurrentTurnRuntimeMetadata(item: FollowupRun): boolean {
 
 function hasRuntimeOnlyFollowupMetadata(item: FollowupRun): boolean {
   return Boolean(
+    item.run.geminxTurnContext ||
     hasCurrentTurnRuntimeMetadata(item) ||
     item.abortSignal ||
     item.deliveryCorrelations?.length ||
@@ -687,10 +690,12 @@ export function scheduleFollowupDrain(
   if (!queue) {
     return;
   }
-  const effectiveRunFollowup = FOLLOWUP_RUN_CALLBACKS.get(key) ?? runFollowup;
+  const callback = FOLLOWUP_RUN_CALLBACKS.get(key) ?? runFollowup;
+  const effectiveRunFollowup = (item: FollowupRun) =>
+    withGeminxTurnContext(item.run.geminxTurnContext, () => callback(item));
   // Cache callback only when a drain actually starts. Avoid keeping stale
   // callbacks around from finalize calls where no queue work is pending.
-  rememberFollowupDrainCallback(key, effectiveRunFollowup);
+  rememberFollowupDrainCallback(key, callback);
   void (async () => {
     let retryDeferred = false;
     try {
@@ -800,7 +805,7 @@ export function scheduleFollowupDrain(
       queue.draining = false;
       const hasPendingQueueWork = queue.items.length > 0 || queue.droppedCount > 0;
       if (retryDeferred && hasPendingQueueWork) {
-        scheduleFollowupDrain(key, effectiveRunFollowup);
+        scheduleFollowupDrain(key, callback);
       } else if (!hasPendingQueueWork) {
         // Only remove the map entry if it still points to this queue instance.
         // clearSessionQueues can replace the entry mid-drain; deleting
@@ -810,7 +815,7 @@ export function scheduleFollowupDrain(
           clearFollowupDrainCallback(key);
         }
       } else {
-        scheduleFollowupDrain(key, effectiveRunFollowup);
+        scheduleFollowupDrain(key, callback);
       }
     }
   })();
