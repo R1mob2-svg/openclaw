@@ -1,5 +1,6 @@
 // Tracks queue state for active, pending, and recently deduped reply runs.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { blockNeoPending } from "../../../process/neo-task-runtime.js";
 import { resolveGlobalMap } from "../../../shared/global-singleton.js";
 import { applyQueueRuntimeSettings } from "../../../utils/queue-helpers.js";
 import {
@@ -111,6 +112,9 @@ export function clearFollowupQueue(key: string): number {
   }
   const cleared = queue.items.length + queue.droppedCount;
   for (const item of queue.items) {
+    const turn = item.run.geminxTurnContext;
+    const id = turn?.userInitiated === false ? turn.taskId : turn?.id;
+    if (id?.startsWith("neo-ui-")) blockNeoPending(id,"NATIVE_QUEUE_EXPLICITLY_CLEARED");
     completeFollowupRunLifecycle(item);
   }
   for (const item of queue.summarySources) {
