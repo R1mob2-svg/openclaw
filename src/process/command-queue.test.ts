@@ -1,6 +1,7 @@
 // Command queue tests cover bounded command execution and queue ordering.
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { geminxTurnHeaders, withGeminxTurnContext } from "../gateway/geminx-turn-context.js";
 import { CommandLane } from "./lanes.js";
 
 const diagnosticMocks = vi.hoisted(() => ({
@@ -160,6 +161,27 @@ describe("command queue", () => {
     expect(calls).toEqual([1, 2, 3]);
     expect(maxActive).toBe(1);
     expect(getQueueSize()).toBe(0);
+  });
+
+  it("keeps each queued turn's proxy provenance after the preceding run fails", async () => {
+    const gate = createDeferred();
+    const ownerA = { id: "owner-a", startedAtMs: Date.now(), userInitiated: true as const };
+    const ownerB = { id: "owner-b", startedAtMs: Date.now(), userInitiated: true as const };
+    const first = withGeminxTurnContext(ownerA, () => enqueueCommand(async () => {
+      await gate.promise;
+      expect(geminxTurnHeaders()["x-geminx-turn-id"]).toBe("owner-a");
+      throw new Error("fixture failure");
+    }));
+    const failed = expect(first).rejects.toThrow("fixture failure");
+    const second = withGeminxTurnContext(ownerB, () => enqueueCommand(async () => {
+      await Promise.resolve();
+      return geminxTurnHeaders();
+    }));
+    const background = withGeminxTurnContext(undefined, () => enqueueCommand(async () => geminxTurnHeaders()));
+    gate.resolve();
+    await failed;
+    expect(await second).toMatchObject({ "x-geminx-turn-id": "owner-b", "x-geminx-user-initiated": "true" });
+    expect(await background).toEqual({});
   });
 
   it("runs foreground work before already queued background work", async () => {
