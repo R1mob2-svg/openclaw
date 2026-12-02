@@ -13,10 +13,12 @@ export function captureGeminxTurnContext(): GeminxTurnContext | undefined {
 }
 export function geminxTurnHeaders(): Record<string, string> {
   const turn = context.getStore();
-  return turn ? {
+  if (!turn) return {};
+  const headers: Record<string,string> = {
     "x-geminx-user-initiated": turn.userInitiated ? "true" : "false",
-    ...(!turn.userInitiated ? { "x-geminx-recovery": "true" } : {}),
     "x-geminx-turn-id": turn.id,
-    "x-geminx-turn-started-at": String(turn.startedAtMs)
-  } : {};
+    "x-geminx-turn-started-at": String(turn.startedAtMs),
+  };
+  if (!turn.userInitiated) headers["x-geminx-recovery"] = "true";
+  return headers;
 }
