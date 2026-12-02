@@ -2,6 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { captureGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
+import { persistNeoPending, blockNeoPending, neoDurableTasksEnabled } from "../../../process/neo-task-runtime.js";
 import { resolveGlobalDedupeCache } from "../../../infra/dedupe.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { applyQueueDropPolicy, shouldSkipQueueItem } from "../../../utils/queue-helpers.js";
@@ -124,6 +125,15 @@ export function enqueueFollowupRun(
   queue.lastEnqueuedAt = Date.now();
   queue.lastRun = run.run;
 
+  // Do not silently summarize or drop already accepted owner objectives.
+  if (neoDurableTasksEnabled() && run.run.geminxTurnContext?.id.startsWith("neo-ui-") && queue.items.length >= queue.cap) {
+    persistNeoPending(run.run.geminxTurnContext.id, {
+      runId: run.messageId ?? run.run.geminxTurnContext.id, sessionId: run.run.sessionId,
+      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
+    });
+    blockNeoPending(run.run.geminxTurnContext.id, "NATIVE_QUEUE_CAPACITY_EXCEEDED");
+    return false;
+  }
   const shouldEnqueue = applyQueueDropPolicy({
     queue,
     summarize: (item) => normalizeOptionalString(item.summaryLine) || item.prompt.trim(),
@@ -171,6 +181,12 @@ export function enqueueFollowupRun(
     return false;
   }
 
+  if (run.run.geminxTurnContext?.id.startsWith("neo-ui-")) {
+    persistNeoPending(run.run.geminxTurnContext.id, {
+      runId: run.messageId ?? run.run.geminxTurnContext.id, sessionId: run.run.sessionId,
+      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
+    });
+  }
   queue.items.push(run);
   markFollowupRunEnqueued(run);
   if (recentMessageIdKey) {
