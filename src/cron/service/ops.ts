@@ -30,6 +30,7 @@ import {
   hasScheduledNextRunAtMs,
   isJobEnabled,
   isJobDue,
+  isNeoBghlWatchdog,
   nextWakeAtMs,
   neoCronLane,
   recomputeNextRuns,
@@ -222,9 +223,25 @@ export async function start(state: CronServiceState) {
     // blocks only the affected job at selection and execution, not maintenance.
     await locked(state, async () => {
       await ensureLoaded(state, { skipRecompute: true });
+      let watchdogChanged = false;
       for (const job of state.store?.jobs ?? []) {
+        if (isNeoBghlWatchdog(job)) {
+          const payload = { kind: "command" as const, argv: ["/bin/sh", "/app/scripts/run-watchdog.sh"], timeoutSeconds: 25 };
+          const delivery = { mode: "none" as const };
+          if (JSON.stringify(job.payload) !== JSON.stringify(payload) ||
+              job.sessionTarget !== "isolated" || JSON.stringify(job.delivery) !== JSON.stringify(delivery) ||
+              job.failureAlert !== false) {
+            job.payload = payload;
+            job.sessionTarget = "isolated";
+            job.delivery = delivery;
+            job.failureAlert = false;
+            job.updatedAtMs = state.deps.nowMs();
+            watchdogChanged = true;
+          }
+        }
         state.deps.log.info({ storage: "sqlite", job_id: job.id, job_name: job.name, payload_kind: job.payload.kind, enabled: isJobEnabled(job), lane: neoCronLane(job) }, "neo-cron: existing job admission");
       }
+      if (watchdogChanged) await persist(state);
     });
   }
   if (!state.deps.cronEnabled) {
