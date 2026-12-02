@@ -1,5 +1,7 @@
 /** Cron timer loop, execution, catch-up, and run-result state transitions. */
 import { statfsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { resolveFailoverReasonFromError } from "../../agents/failover-error.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { CronConfig, CronRetryOn } from "../../config/types.cron.js";
@@ -70,6 +72,7 @@ import {
   errorBackoffMs,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  isNeoBghlWatchdog,
   neoCronLane,
   nextWakeAtMs,
   recomputeNextRunsForMaintenance,
@@ -1914,6 +1917,19 @@ export async function executeJobCore(
     return { status: "skipped", error: "NEO_CRON_JOB_NOT_ADMITTED" };
   }
   if (neoLane === "maintenance") {
+    if (isNeoBghlWatchdog(job)) {
+      // Never use stored prompt/argv or the model lane for this identity.
+      try {
+        await promisify(execFile)("/bin/sh", ["/app/scripts/run-watchdog.sh"], {
+          timeout: 25_000, maxBuffer: 4096, signal: abortSignal,
+        });
+        return { status: "ok", delivered: false, deliveryAttempted: false };
+      } catch {
+        if (abortSignal?.aborted) return resolveAbortError();
+        state.deps.log.warn({ job_id: job.id, llm_calls: 0 }, "BGHL_HEALTH_PROBE_FAILED_TWICE_OR_UNAVAILABLE");
+        return { status: "error", error: "BGHL_HEALTH_PROBE_FAILED_TWICE_OR_UNAVAILABLE", delivered: false, deliveryAttempted: false };
+      }
+    }
     // Do not interpret the legacy agent prompt or arbitrary command argv.
     // The existing volume guardian owns pruning and native log rotation.
     const root = process.env.OPENCLAW_STATE_DIR || "/home/node/.openclaw";
