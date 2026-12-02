@@ -47,6 +47,8 @@ export function isFollowupRunDeferredError(error: unknown): error is FollowupRun
 
 export type FollowupRun = {
   prompt: string;
+  /** Owner-run execution failed; not a completed objective. Set by the native runner. */
+  nativeInterruption?: { reason: string; runId?: string; sessionId?: string; sessionFile?: string };
   /** Latest session to claim without rewriting the queued run before store refresh. */
   admissionSessionId?: string;
   /** User-visible prompt body persisted to transcript; excludes runtime-only prompt context. */
