@@ -145,7 +145,7 @@ import { stripEnvelopeFromMessage } from "../chat-sanitize.js";
 import { augmentChatHistoryWithCliSessionImports } from "../cli-session-history.js";
 import { isSuppressedControlReplyText } from "../control-reply-text.js";
 import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
-import { blockNeoPending, neoDurableTasksEnabled, neoNativeRecovery, persistNeoPending } from "../../process/neo-task-runtime.js";
+import { blockNeoPending, invalidateNeoRecovery, neoDurableTasksEnabled, neoNativeRecovery, persistNeoPending } from "../../process/neo-task-runtime.js";
 import {
   attachManagedOutgoingImagesToMessage,
   cleanupManagedOutgoingImageRecords,
@@ -3922,6 +3922,7 @@ export const chatHandlers: GatewayRequestHandlers = {
         "gateway.chat_send.dispatch_inbound",
         async () => {
           applyChatSendManagedMediaFields(ctx, await pluginBoundMediaFieldsPromise);
+          if (trustedTurn) invalidateNeoRecovery(trustedTurn.id);
           const dispatchResult = await withGeminxTurnContext(trustedTurn, () =>
             dispatchInboundMessage({
                 ctx,
