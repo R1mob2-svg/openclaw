@@ -442,6 +442,9 @@ async function dropAbortedFollowups(
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (isFollowupRunAborted(item)) {
+      const turn = item.run.geminxTurnContext;
+      const id = turn?.userInitiated === false ? turn.taskId : turn?.id;
+      if (id?.startsWith("neo-ui-")) blockNeoPending(id, "CANCELLED_BEFORE_EXECUTION");
       await runFollowup(item);
       completeFollowupRunLifecycle(item);
       items.splice(index, 1);
