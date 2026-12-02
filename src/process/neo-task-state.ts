@@ -56,6 +56,10 @@ export class NeoTaskState {
       return this.get(id)!;
     });
   }
+  attachRecovery(id: string, descriptor: object, now = Date.now()): void {
+    this.db.prepare("UPDATE neo_task_ownership SET descriptor=?,updated_at=? WHERE id=? AND status IN (\'PENDING\',\'QUEUED\')")
+      .run(JSON.stringify(descriptor),now,id);
+  }
   claim(id: string, now = Date.now()): "claimed" | "waiting" | "terminal" {
     return this.transaction(() => {
       const row = this.get(id);
