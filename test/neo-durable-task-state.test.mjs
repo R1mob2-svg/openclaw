@@ -117,3 +117,41 @@ test("same durable ID and active lease cannot be claimed twice",()=>{
     assert.equal(b.claim("B"),"claimed");
   } finally {db.close();}
 });
+
+
+test("pending predecessor fences its dependent, independent work can progress, failed dependency never claims",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const s=new NeoTaskState(db,"owner");
+    s.enqueue("A",{objective:"predecessor"},1,true);
+    s.enqueue("B",{predecessor:"A"},2);
+    s.enqueue("C",{},3);
+    assert.equal(s.claim("B"),"waiting");
+    assert.equal(s.claim("C"),"claimed");
+    s.finish("C","COMPLETED",{});
+    s.enqueue("A",{},4);
+    assert.equal(s.claim("B"),"waiting");
+    assert.equal(s.claim("A"),"claimed");
+    s.begin("A");
+    s.finish("A","BLOCKED",{reason:"uncertain"});
+    assert.equal(s.claim("B"),"terminal");
+    assert.equal(s.get("B").status,"BLOCKED");
+    assert.equal(JSON.parse(s.get("B").receipt).reason,"PREDECESSOR_REQUIRES_RECONCILIATION");
+  } finally {db.close();}
+});
+
+test("successful predecessor releases its successor exactly once",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const s=new NeoTaskState(db,"owner");
+    s.enqueue("A",{},1,true);
+    s.enqueue("B",{predecessor:"A"},2);
+    assert.equal(s.claim("B"),"waiting");
+    s.enqueue("A",{},3);
+    assert.equal(s.claim("A"),"claimed");
+    s.finish("A","COMPLETED",{});
+    assert.equal(s.claim("B"),"claimed");
+    s.finish("B","COMPLETED",{});
+    assert.equal(s.claim("B"),"terminal");
+  } finally {db.close();}
+});
