@@ -2,7 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { captureGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
-import { persistNeoPending, blockNeoPending, neoDurableTasksEnabled } from "../../../process/neo-task-runtime.js";
+import { persistNeoPending, blockNeoPending, neoDurableTasksEnabled, neoNativeRecovery } from "../../../process/neo-task-runtime.js";
 import { resolveGlobalDedupeCache } from "../../../infra/dedupe.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { applyQueueDropPolicy, shouldSkipQueueItem } from "../../../utils/queue-helpers.js";
@@ -125,13 +125,16 @@ export function enqueueFollowupRun(
   queue.lastEnqueuedAt = Date.now();
   queue.lastRun = run.run;
 
+  const turn = run.run.geminxTurnContext;
+  const ownerTaskId = turn?.userInitiated === false ? turn.taskId : turn?.id;
+  const durableOwner = neoDurableTasksEnabled() && ownerTaskId?.startsWith("neo-ui-");
   // Do not silently summarize or drop already accepted owner objectives.
-  if (neoDurableTasksEnabled() && run.run.geminxTurnContext?.id.startsWith("neo-ui-") && queue.items.length >= queue.cap) {
-    persistNeoPending(run.run.geminxTurnContext.id, {
-      runId: run.messageId ?? run.run.geminxTurnContext.id, sessionId: run.run.sessionId,
+  if (durableOwner && ownerTaskId && queue.items.length >= queue.cap) {
+    persistNeoPending(ownerTaskId, {
+      runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
       sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
     });
-    blockNeoPending(run.run.geminxTurnContext.id, "NATIVE_QUEUE_CAPACITY_EXCEEDED");
+    blockNeoPending(ownerTaskId, "NATIVE_QUEUE_CAPACITY_EXCEEDED");
     return false;
   }
   const shouldEnqueue = applyQueueDropPolicy({
@@ -181,10 +184,13 @@ export function enqueueFollowupRun(
     return false;
   }
 
-  if (run.run.geminxTurnContext?.id.startsWith("neo-ui-")) {
-    persistNeoPending(run.run.geminxTurnContext.id, {
-      runId: run.messageId ?? run.run.geminxTurnContext.id, sessionId: run.run.sessionId,
+  if (durableOwner && ownerTaskId) {
+    persistNeoPending(ownerTaskId, {
+      runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
       sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
+      recovery: run.run.sessionKey && !run.images?.length && !run.originatingTo && !run.currentInboundContext
+        ? neoNativeRecovery({agentId:run.run.agentId,sessionId:run.run.sessionId,sessionKey:run.run.sessionKey,message:run.transcriptPrompt ?? run.prompt})
+        : undefined,
     });
   }
   queue.items.push(run);
