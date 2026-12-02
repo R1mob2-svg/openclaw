@@ -1,6 +1,7 @@
 // Tests queue drain restart behavior when follow-up runs chain together.
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
+import { geminxTurnHeaders, withGeminxTurnContext } from "../../gateway/geminx-turn-context.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, FollowupRunDeferredError, scheduleFollowupDrain } from "./queue.js";
 import {
@@ -12,6 +13,26 @@ import {
 installQueueRuntimeErrorSilencer();
 
 describe("followup queue drain restart after idle window", () => {
+  it("preserves distinct foreground identities and clears inherited context for background work", async () => {
+    const key = "neo-queued-provenance";
+    const settings: QueueSettings = { mode: "collect", debounceMs: 0, cap: 50 };
+    const a = { id: "neo-a", startedAtMs: Date.now(), userInitiated: true as const };
+    const b = { id: "neo-b", startedAtMs: Date.now(), userInitiated: true as const };
+    const observed: Array<{ prompt: string; headers: Record<string, string> }> = [];
+    withGeminxTurnContext(a, () => enqueueFollowupRun(key, createRun({ prompt: "first" }), settings));
+    withGeminxTurnContext(b, () => enqueueFollowupRun(key, createRun({ prompt: "second" }), settings));
+    withGeminxTurnContext(undefined, () => enqueueFollowupRun(key, createRun({ prompt: "background" }), settings));
+    withGeminxTurnContext(a, () => scheduleFollowupDrain(key, async (item) => {
+      await Promise.resolve();
+      observed.push({ prompt: item.prompt, headers: geminxTurnHeaders() });
+    }));
+    await vi.waitFor(() => expect(observed).toHaveLength(3));
+    expect(observed.map(item => item.prompt)).toEqual(["first", "second", "background"]);
+    expect(observed[0].headers["x-geminx-turn-id"]).toBe("neo-a");
+    expect(observed[1].headers["x-geminx-turn-id"]).toBe("neo-b");
+    expect(observed[2].headers).toEqual({});
+  });
+
   it("does not retain stale callbacks when scheduleFollowupDrain runs with an empty queue", async () => {
     const key = `test-no-stale-callback-${Date.now()}`;
     const settings: QueueSettings = { mode: "followup", debounceMs: 0, cap: 50 };
