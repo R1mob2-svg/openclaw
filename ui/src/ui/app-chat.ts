@@ -1422,7 +1422,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string) {
 export function holdQueuedChatAfterInterruption(host: ChatHost, sessionKey: string, runId?: string | null) {
   const queue = readChatQueueForSession(host, sessionKey);
   const next = queue.map((item): ChatQueueItem =>
-    !item.pendingRunId && !item.sendRunId && !item.sendState
+    !item.pendingRunId && !item.sendState && (item.sendAttempts ?? 0) === 0 && item.sendRequestStartedAtMs == null
       ? { ...item, sendState: "waiting-recovery", sendError: `Previous run ${runId ?? "unknown"} was interrupted. Reconcile its work before retrying this unsent message.` }
       : item,
   );
