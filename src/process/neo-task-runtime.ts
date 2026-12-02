@@ -24,19 +24,37 @@ function state(): NeoTaskState {
   return runtime.store;
 }
 export function neoTaskId(runId: string, sessionId?: string): string {
-  return captureGeminxTurnContext()?.id ??
+  const turn = captureGeminxTurnContext();
+  return (turn && !turn.userInitiated ? turn.taskId : turn?.id) ??
     "neo-run-" + createHash("sha256").update(JSON.stringify([sessionId,runId])).digest("hex");
 }
 export function neoTaskScopeActive(): boolean {
   return runtime.scope.getStore() !== undefined;
 }
-type TaskDescriptor = { runId: string; sessionId?: string; sessionKey?: string; objective?: string };
+export type NeoNativeRecovery = { agentId: string; sessionId: string; sessionKey: string; message: string };
+type TaskDescriptor = { runId: string; sessionId?: string; sessionKey?: string; objective?: string; recovery?: NeoNativeRecovery; predecessor?: string };
+export function neoNativeRecovery(input: NeoNativeRecovery): NeoNativeRecovery | undefined {
+  // No credential-bearing, slash-command, attachment or routed payload may
+  // be synthesized by recovery. The caller establishes original owner admission.
+  return input.message.trim() && !input.message.trimStart().startsWith("/") &&
+    redactSecrets(input.message) === input.message && input.message.length <= 128_000
+    ? input : undefined;
+}
 function safeDescriptor(input: TaskDescriptor): TaskDescriptor {
   return { ...input, ...(input.objective === undefined ? {} : { objective: redactSecrets(input.objective) }) };
 }
 export function persistNeoPending(id: string, descriptor: TaskDescriptor): void {
   if (!neoDurableTasksEnabled()) return;
-  const row = state().enqueue(id, safeDescriptor(descriptor), Date.now(), true);
+  const store = state();
+  const original = store.get(id);
+  const predecessor = !original && descriptor.sessionKey ? store.listOpen().filter(row => {
+    try { return JSON.parse(row.descriptor).sessionKey === descriptor.sessionKey; } catch { return false; }
+  }).at(-1)?.id : undefined;
+  const row = store.enqueue(id, safeDescriptor({...descriptor, predecessor}), Date.now(), true);
+  if (descriptor.recovery && (row.status === "PENDING" || row.status === "QUEUED")) {
+    const prior = JSON.parse(row.descriptor) as TaskDescriptor;
+    if (!prior.recovery) store.attachRecovery(id, {...prior, recovery:descriptor.recovery});
+  }
   if (row.status === "COMPLETED" || row.status === "BLOCKED") throw new Error("NEO_TASK_ALREADY_TERMINAL: " + id);
 }
 export function classifyNeoExecution(result: unknown): { status: "COMPLETED" | "BLOCKED"; receipt: object } {
@@ -66,16 +84,44 @@ export function blockNeoPending(id: string, reason: string): void {
 /** Called after the existing gateway process lock has been acquired, before
  * opening the gateway listener. A fresh process has no live callback closures.
  * Preserve orphan input and explicitly block it rather than replaying writes. */
-export function recoverNeoTaskRuntime(): void {
+export async function recoverNeoTaskRuntime(): Promise<void> {
   if (!neoDurableTasksEnabled() || runtime.recovered) return;
   const store = state();
-  store.recoverExpired();
+  // The existing exclusive gateway lock has been acquired. Wait for a
+  // previous process's remaining lease before recovering its records.
+  const deadline = Date.now() + 65_000;
+  for (;;) {
+    store.recoverExpired();
+    const old = store.listOpen().find(row => row.owner !== null && row.owner !== runtime.owner);
+    if (!old) break;
+    if (Date.now() >= deadline) throw new Error("NEO_PREVIOUS_GATEWAY_LEASE_STILL_ACTIVE");
+    await delay(Math.min(500, Math.max(1,(old.lease_until ?? Date.now())-Date.now())));
+  }
   for (const row of store.listOpen()) {
-    if (row.status === "PENDING" || row.status === "QUEUED") {
-      store.blockPending(row.id, "GATEWAY_RESTART_REATTACH_REQUIRED: persisted objective retained; no automatic replay of unavailable native callback");
+    if (row.status !== "PENDING" && row.status !== "QUEUED") continue;
+    let descriptor: TaskDescriptor;
+    try { descriptor = JSON.parse(row.descriptor) as TaskDescriptor; }
+    catch { store.blockPending(row.id,"RECOVERY_DESCRIPTOR_CORRUPT"); continue; }
+    if (!descriptor.recovery) {
+      store.blockPending(row.id,"GATEWAY_RESTART_REATTACH_REQUIRED: original objective retained; no safe replay descriptor");
+    } else if (descriptor.predecessor && store.get(descriptor.predecessor)?.status === "BLOCKED") {
+      store.blockPending(row.id,"PREDECESSOR_REQUIRES_RECONCILIATION: "+descriptor.predecessor);
     }
   }
   runtime.recovered = true;
+}
+export function listNeoRecoveryTasks(): Array<{ id: string; input: NeoNativeRecovery; predecessor?: string }> {
+  if (!neoDurableTasksEnabled()) return [];
+  return state().listOpen().flatMap(row => {
+    if (row.status !== "PENDING" && row.status !== "QUEUED") return [];
+    try {
+      const descriptor = JSON.parse(row.descriptor) as TaskDescriptor;
+      return descriptor.recovery ? [{id:row.id,input:descriptor.recovery,predecessor:descriptor.predecessor}] : [];
+    } catch { return []; }
+  });
+}
+export function neoRecoveryPredecessorStatus(id?: string): string | undefined {
+  return id ? state().get(id)?.status : undefined;
 }
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve,ms));
 
@@ -111,10 +157,6 @@ export async function withNeoTask<T>(
     }
     // The persistent gateway process lock fences old processes. A still-live
     // local lease is never stolen even if the clock passes lease_until.
-    const recovered = store.recoverExpired();
-    for (const previous of recovered.requeued) {
-      if (previous !== id) store.blockPending(previous, "GATEWAY_RESTART_REATTACH_REQUIRED");
-    }
     const claim = store.claim(id);
     if (claim === "terminal") throw new Error("NEO_TASK_ALREADY_TERMINAL: " + id);
     if (claim === "claimed") break;
