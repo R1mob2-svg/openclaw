@@ -82,10 +82,10 @@ RUN corepack prepare "$(node -p "require('./package.json').packageManager")" --a
 RUN pnpm install --frozen-lockfile
 # Install the pinned browser into immutable image storage, not the live 5 GB volume.
 RUN PLAYWRIGHT_BROWSERS_PATH=/opt/neo-browser-seed pnpm exec playwright-core install chromium
-RUN node --test test/neo-session-context-repair.test.mjs
+RUN node --test test/neo-session-context-repair.test.mjs test/neo-durable-task-state.test.mjs
 
 RUN NODE_OPTIONS=--max-old-space-size=8192 pnpm build:docker
-RUN pnpm exec vitest run src/gateway/neo-deepseek-context.test.ts src/agents/bootstrap-files-neo-brain.test.ts test/railway-neo-continuity.test.ts test/neo-agent-message-bus-auth.test.ts test/neo-agent-message-bus-execution.test.ts src/gateway/server/ws-connection/connect-policy.test.ts src/gateway/openai-http.neo-worker-receipt.test.ts src/agents/tools/image-generate-tool.test.ts src/agents/tool-loop-detection.test.ts src/gateway/server.chat.gateway-server-chat.test.ts test/neo-hardening.test.ts src/process/command-queue.test.ts src/auto-reply/reply/queue.drain-restart.test.ts
+RUN pnpm exec vitest run src/gateway/neo-deepseek-context.test.ts src/agents/bootstrap-files-neo-brain.test.ts test/railway-neo-continuity.test.ts test/neo-agent-message-bus-auth.test.ts test/neo-agent-message-bus-execution.test.ts src/gateway/server/ws-connection/connect-policy.test.ts src/gateway/openai-http.neo-worker-receipt.test.ts src/agents/tools/image-generate-tool.test.ts src/agents/tool-loop-detection.test.ts src/gateway/server.chat.gateway-server-chat.test.ts test/neo-hardening.test.ts src/process/command-queue.test.ts src/auto-reply/reply/queue.drain-restart.test.ts src/process/neo-task-runtime.test.ts
 RUN cd ui && pnpm exec vitest run --config vitest.node.config.ts src/ui/founder-auto-launch.node.test.ts src/ui/chat/context-notice.node.test.ts
 RUN cd ui && pnpm exec vitest run src/ui/app-chat.test.ts -t "queue interruption continuity"
 RUN pnpm exec vitest run src/auto-reply/reply/followup-runner.test.ts -t "records an interrupted owner objective"

@@ -2,6 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { captureGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
+import { persistNeoPending, blockNeoPending, neoDurableTasksEnabled, neoNativeRecovery } from "../../../process/neo-task-runtime.js";
 import { resolveGlobalDedupeCache } from "../../../infra/dedupe.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { applyQueueDropPolicy, shouldSkipQueueItem } from "../../../utils/queue-helpers.js";
@@ -124,6 +125,23 @@ export function enqueueFollowupRun(
   queue.lastEnqueuedAt = Date.now();
   queue.lastRun = run.run;
 
+  const turn = run.run.geminxTurnContext;
+  const ownerTaskId = turn?.userInitiated === false ? turn.taskId : turn?.id;
+  const durableOwner = neoDurableTasksEnabled() && ownerTaskId?.startsWith("neo-ui-");
+  // Do not silently summarize or drop already accepted owner objectives.
+  const hasDurableOwner = neoDurableTasksEnabled() && queue.items.some(item => {
+    const existing = item.run.geminxTurnContext;
+    return (existing?.userInitiated === false ? existing.taskId : existing?.id)?.startsWith("neo-ui-");
+  });
+  if (!durableOwner && hasDurableOwner && queue.items.length >= queue.cap) return false;
+  if (durableOwner && ownerTaskId && queue.items.length >= queue.cap) {
+    persistNeoPending(ownerTaskId, {
+      runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
+      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
+    });
+    blockNeoPending(ownerTaskId, "NATIVE_QUEUE_CAPACITY_EXCEEDED");
+    return false;
+  }
   const shouldEnqueue = applyQueueDropPolicy({
     queue,
     summarize: (item) => normalizeOptionalString(item.summaryLine) || item.prompt.trim(),
@@ -171,6 +189,15 @@ export function enqueueFollowupRun(
     return false;
   }
 
+  if (durableOwner && ownerTaskId) {
+    persistNeoPending(ownerTaskId, {
+      runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
+      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt, queuedNative: true,
+      recovery: run.run.sessionKey && !run.images?.length && !run.originatingTo && !run.currentInboundContext
+        ? neoNativeRecovery({agentId:run.run.agentId,sessionId:run.run.sessionId,sessionKey:run.run.sessionKey,message:run.transcriptPrompt ?? run.prompt})
+        : undefined,
+    });
+  }
   queue.items.push(run);
   markFollowupRunEnqueued(run);
   if (recentMessageIdKey) {

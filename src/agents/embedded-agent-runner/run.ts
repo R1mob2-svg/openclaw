@@ -32,6 +32,8 @@ import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-con
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderAuthProfileId } from "../../plugins/provider-runtime.js";
 import { enqueueCommandInLane, getCommandLaneSnapshot } from "../../process/command-queue.js";
+import { captureGeminxTurnContext } from "../../gateway/geminx-turn-context.js";
+import { classifyNeoExecution, neoDurableTasksEnabled, neoTaskId, neoTaskScopeActive, withNeoPhysicalExecution, withNeoTask } from "../../process/neo-task-runtime.js";
 import type { CommandQueueEnqueueOptions } from "../../process/command-queue.types.js";
 import { createAgentHarnessTaskRuntimeScope } from "../../tasks/agent-harness-task-runtime-scope.js";
 import { resolveUserPath } from "../../utils.js";
@@ -531,6 +533,15 @@ function buildHandledReplyPayloads(reply?: ReplyPayload) {
 export function runEmbeddedAgent(
   paramsInput: RunEmbeddedAgentParams,
 ): Promise<EmbeddedAgentRunResult> {
+  if (captureGeminxTurnContext()?.userInitiated === false && (paramsInput.provider !== "geminx-deepseek" || paramsInput.model !== "deepseek-flash")) {
+    return Promise.reject(new Error("NEO_RECOVERY_PROVIDER_NOT_ALLOWED"));
+  }
+  if (neoDurableTasksEnabled() && !neoTaskScopeActive()) {
+    return withNeoTask(neoTaskId(paramsInput.runId, paramsInput.sessionId), {
+      runId: paramsInput.runId, sessionId: paramsInput.sessionId, sessionKey: paramsInput.sessionKey,
+      objective: paramsInput.prompt,
+    }, paramsInput.abortSignal, () => runEmbeddedAgent(paramsInput), classifyNeoExecution);
+  }
   const requestedProvider = normalizeOptionalString(paramsInput.provider);
   const requestedModel = normalizeOptionalString(paramsInput.model);
   const needsConfiguredDefault = !paramsInput.config && !requestedProvider && !requestedModel;
@@ -652,7 +663,7 @@ async function runEmbeddedAgentInternal(
         sessionId: params.sessionId ?? existingContext?.sessionId,
         lifecycleGeneration,
       });
-      return withAgentRunLifecycleGeneration(lifecycleGeneration, task);
+      return withAgentRunLifecycleGeneration(lifecycleGeneration, () => withNeoPhysicalExecution(task));
     };
     if (params.enqueue) {
       return params.enqueue(taskWithCurrentLifecycle, withLaneTimeout(withRunLaneWait(globalOpts)));

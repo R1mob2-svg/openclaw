@@ -1,6 +1,8 @@
 // In-process gateway run loop, restart signaling, drain, and update respawn handling.
 import { randomUUID } from "node:crypto";
 import net from "node:net";
+import path from "node:path";
+import { resolveStateDir } from "../../config/paths.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   captureGatewayRestartTraceHandoff,
@@ -122,7 +124,13 @@ export async function runGatewayLoop(params: {
   // here pulls the whole re-export graph (lifecycle.runtime.ts is a 36-line
   // re-export hub) into memory, immune to later disk rotation.
   const eagerLifecycleRuntime = await loadGatewayLifecycleRuntimeModule();
-  let lock = await acquireGatewayLock({ port: params.lockPort });
+  const lockOptions = {
+    port: params.lockPort,
+    ...(process.env.OPENCLAW_NEO_PROXY_ONLY === "1" && process.env.RAILWAY_VOLUME_MOUNT_PATH
+      ? { lockDir: path.join(resolveStateDir(process.env), "gateway-locks") }
+      : {}),
+  };
+  let lock = await acquireGatewayLock(lockOptions);
   let server: Awaited<ReturnType<typeof startGatewayServer>> | null = null;
   let shuttingDown = false;
   let restartResolver: (() => void) | null = null;
@@ -163,7 +171,7 @@ export async function runGatewayLoop(params: {
   const reacquireLockForInProcessRestart = async (): Promise<boolean> => {
     try {
       startupStartedAt = Date.now();
-      lock = await acquireGatewayLock({ port: params.lockPort });
+      lock = await acquireGatewayLock(lockOptions);
       return true;
     } catch (err) {
       gatewayLog.error(`failed to reacquire gateway lock for in-process restart: ${String(err)}`);

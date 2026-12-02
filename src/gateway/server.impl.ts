@@ -551,6 +551,8 @@ export async function startGatewayServer(
   opts: GatewayServerOptions = {},
 ): Promise<GatewayServer> {
   normalizeStateDirEnv(process.env);
+  const { recoverNeoTaskRuntime } = await import("../process/neo-task-runtime.js");
+  await recoverNeoTaskRuntime();
   const { bootstrapGatewayNetworkRuntime } = await import("./server-network-runtime.js");
   bootstrapGatewayNetworkRuntime();
 
@@ -1699,6 +1701,10 @@ export async function startGatewayServer(
     }
     finishGatewayRestartTrace("restart.ready", collectGatewayProcessMemoryUsageMb());
     postAttachRuntimeReturned = true;
+    if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1" && process.env.RAILWAY_VOLUME_MOUNT_PATH) {
+      const { restoreNeoNativeFollowups } = await import("../auto-reply/reply/queue/neo-recovery.js");
+      restoreNeoNativeFollowups(getRuntimeConfig());
+    }
     activateScheduledServicesWhenReady();
 
     const { startManagedGatewayConfigReloader } = await import("./server-reload-handlers.js");
