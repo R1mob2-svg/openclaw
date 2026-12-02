@@ -230,7 +230,7 @@ neo_config_set session.maintenance.mode "warn"
 
 # Founder-approved hourly self-check. Persist through deployments in the canonical startup script.
 # No separate scheduler or external send channel; existing gateway and budgets still apply.
-neo_config_set cron.enabled "false" --strict-json
+neo_config_set cron.enabled "true" --strict-json
 neo_config_set agents.defaults.heartbeat.every "0m"
 # NEO 2026-11-18 (Railway Neil): persist the agent turn ceiling across redeploys.
 # Without this, every Railway deploy reset it to the 240s default and long tool
@@ -362,7 +362,6 @@ NODE
 printf '%s\n' "$neo_proxy_report"
 if printf '%s\n' "$neo_proxy_report" | grep -Fxq '[neo-free-qa-admission] ready=true'; then
   export OPENCLAW_NEO_FREE_QA_READY=1
-  neo_config_set cron.enabled "true" --strict-json
 fi
 
 deepseek_provider_json="$(
