@@ -551,6 +551,8 @@ export async function startGatewayServer(
   opts: GatewayServerOptions = {},
 ): Promise<GatewayServer> {
   normalizeStateDirEnv(process.env);
+  const { recoverNeoTaskRuntime } = await import("../process/neo-task-runtime.js");
+  recoverNeoTaskRuntime();
   const { bootstrapGatewayNetworkRuntime } = await import("./server-network-runtime.js");
   bootstrapGatewayNetworkRuntime();
 
