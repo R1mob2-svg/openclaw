@@ -8,6 +8,7 @@ import { WebSocket } from "ws";
 import { emitAgentEvent, registerAgentRunContext } from "../infra/agent-events.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { geminxTurnHeaders } from "./geminx-turn-context.js";
 import {
   connectOk,
   dispatchInboundMessageMock,
@@ -433,6 +434,74 @@ describe("gateway server chat", () => {
       idempotencyKey: "idem-sanitized-1",
     });
     expect(sanitizedRes.ok).toBe(true);
+  });
+
+  test("admits authenticated Control UI turns to the GeminX proxy without admitting system events", async () => {
+    await withMainSessionStore(async () => {
+      const controlWs = new WebSocket(`ws://127.0.0.1:${port}`, {
+        headers: { origin: `http://127.0.0.1:${port}` },
+      });
+      trackConnectChallengeNonce(controlWs);
+      try {
+        await new Promise<void>((resolve) => controlWs.once("open", resolve));
+        await connectOk(controlWs, {
+          client: {
+            id: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+            version: "dev",
+            platform: "web",
+            mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+          },
+        });
+        const captured: Record<string, string>[] = [];
+        for (const systemEvent of [false, true]) {
+          dispatchInboundMessageMock.mockImplementationOnce(async (...args: unknown[]) => {
+            const [params] = args as [
+              {
+                dispatcher: {
+                  sendFinalReply: (payload: { text: string }) => boolean;
+                  markComplete: () => void;
+                  waitForIdle: () => Promise<void>;
+                  getQueuedCounts: () => { final: number; block: number; tool: number };
+                };
+              },
+            ];
+            await Promise.resolve();
+            captured.push(geminxTurnHeaders());
+            params.dispatcher.sendFinalReply({ text: "fixture reply" });
+            params.dispatcher.markComplete();
+            await params.dispatcher.waitForIdle();
+            return { queuedFinal: true, counts: params.dispatcher.getQueuedCounts() };
+          });
+          const runId = systemEvent ? "idem-neo-system" : "idem-neo-ui";
+          const final = onceMessage(
+            controlWs,
+            (o) =>
+              o.type === "event" &&
+              o.event === "chat" &&
+              o.payload?.state === "final" &&
+              o.payload?.runId === runId,
+            CHAT_RESPONSE_TIMEOUT_MS,
+          );
+          const res = await rpcReq(controlWs, "chat.send", {
+            sessionKey: "main",
+            message: "fixture chat",
+            idempotencyKey: runId,
+            ...(systemEvent ? { systemProvenanceReceipt: "fixture system event" } : {}),
+          });
+          expect(res.ok).toBe(true);
+          await final;
+        }
+        expect(captured[0]).toMatchObject({
+          "x-geminx-user-initiated": "true",
+          "x-geminx-turn-id": expect.stringMatching(/^neo-ui-/),
+          "x-geminx-turn-started-at": expect.stringMatching(/^\d+$/),
+        });
+        expect(captured[1]).toEqual({});
+        expect(geminxTurnHeaders()).toEqual({});
+      } finally {
+        controlWs.close();
+      }
+    });
   });
 
   test("handles chat send and history flows", async () => {
