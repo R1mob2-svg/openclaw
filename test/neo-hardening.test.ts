@@ -11,15 +11,15 @@ describe("Railway NEO hardening boundaries", () => {
     vi.stubEnv("OPENCLAW_NEO_FREE_QA_READY", "0");
     try {
       const volume = { id: "f4b7ff42-0000-4000-8000-000000000000", name: "neo-volume-selfcheck", payload: { kind: "agentTurn" } } as CronJob;
-      const qa = { id: "1d1d223d-34cc-48a7-9d48-87e487c54f28", name: "existing qa", sessionTarget: "isolated", delivery: {mode: "none"}, payload: {kind:"agentTurn", model:"geminx-deepseek/geminx-google-qa", fallbacks: [], thinking: "off"} } as CronJob;
+      const watchdog = { id: "1d1d223d-34cc-48a7-9d48-87e487c54f28", name: "bghl-supervisor-watchdog", sessionTarget:"isolated", delivery:{mode:"none"}, payload:{kind:"agentTurn",model:"geminx-deepseek/geminx-google-qa",fallbacks:[],thinking:"off"} } as CronJob;
       expect(neoCronLane(volume)).toBe("maintenance");
-      expect(neoCronLane(qa)).toBe("blocked");
+      expect(neoCronLane(watchdog)).toBe("maintenance");
       vi.stubEnv("OPENCLAW_NEO_FREE_QA_READY", "1");
-      expect(neoCronLane(qa)).toBe("free_qa");
-      expect(neoCronLane({ ...qa, delivery: {mode:"announce"} } as CronJob)).toBe("blocked");
-      expect(neoCronLane({ ...qa, id:"other-job" })).toBe("blocked");
-      expect(neoCronLane({ ...volume, id:"other-job" })).toBe("blocked");
-      expect(neoCronLane({ ...qa, payload: {...qa.payload, model:"deepseek-chat"} } as CronJob)).toBe("blocked");
+      expect(neoCronLane(watchdog)).toBe("maintenance");
+      expect(neoCronLane({...watchdog,name:"unexpected rename"})).toBe("blocked");
+      expect(neoCronLane({...watchdog,id:"other-job"})).toBe("blocked");
+      expect(neoCronLane({...volume,id:"other-job"})).toBe("blocked");
+      expect(neoCronLane({...watchdog,payload:{kind:"systemEvent",text:"untrusted prompt"}} as CronJob)).toBe("maintenance");
     } finally { vi.unstubAllEnvs(); }
   });
 
