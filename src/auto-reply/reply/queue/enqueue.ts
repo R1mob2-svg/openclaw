@@ -129,6 +129,11 @@ export function enqueueFollowupRun(
   const ownerTaskId = turn?.userInitiated === false ? turn.taskId : turn?.id;
   const durableOwner = neoDurableTasksEnabled() && ownerTaskId?.startsWith("neo-ui-");
   // Do not silently summarize or drop already accepted owner objectives.
+  const hasDurableOwner = neoDurableTasksEnabled() && queue.items.some(item => {
+    const existing = item.run.geminxTurnContext;
+    return (existing?.userInitiated === false ? existing.taskId : existing?.id)?.startsWith("neo-ui-");
+  });
+  if (!durableOwner && hasDurableOwner && queue.items.length >= queue.cap) return false;
   if (durableOwner && ownerTaskId && queue.items.length >= queue.cap) {
     persistNeoPending(ownerTaskId, {
       runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
@@ -187,7 +192,7 @@ export function enqueueFollowupRun(
   if (durableOwner && ownerTaskId) {
     persistNeoPending(ownerTaskId, {
       runId: run.messageId ?? ownerTaskId, sessionId: run.run.sessionId,
-      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt,
+      sessionKey: run.run.sessionKey, objective: run.transcriptPrompt ?? run.prompt, queuedNative: true,
       recovery: run.run.sessionKey && !run.images?.length && !run.originatingTo && !run.currentInboundContext
         ? neoNativeRecovery({agentId:run.run.agentId,sessionId:run.run.sessionId,sessionKey:run.run.sessionKey,message:run.transcriptPrompt ?? run.prompt})
         : undefined,
