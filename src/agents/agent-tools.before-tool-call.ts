@@ -1026,7 +1026,7 @@ export async function runBeforeToolCallHook(args: {
       }
     }
 
-    if (args.ctx.loopDetection?.enabled !== false) {
+    if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1" || args.ctx.loopDetection?.enabled !== false) {
       recordToolCall(
         sessionState,
         toolName,

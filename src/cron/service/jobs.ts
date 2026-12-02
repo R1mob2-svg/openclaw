@@ -415,6 +415,22 @@ export function findJobOrThrow(state: CronServiceState, id: string) {
   return job;
 }
 
+/** Railway NEO admission is per job, never a global scheduler switch.
+ * Only the existing read-only maintenance identity and the verified free-only
+ * QA record can run. Names/argv from unrelated jobs confer no execution authority. */
+export function neoCronLane(job: CronJob): "normal" | "maintenance" | "free_qa" | "blocked" {
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY !== "1") return "normal";
+  if (job.name === "neo-volume-selfcheck" && job.id.startsWith("f4b7ff42-")) return "maintenance";
+  const payload = job.payload;
+  if (process.env.OPENCLAW_NEO_FREE_QA_READY === "1" &&
+      job.id === "1d1d223d-34cc-48a7-9d48-87e487c54f28" &&
+      job.sessionTarget === "isolated" && payload.kind === "agentTurn" &&
+      payload.model === "geminx-deepseek/geminx-google-qa" &&
+      Array.isArray(payload.fallbacks) && payload.fallbacks.length === 0 &&
+      payload.thinking === "off" && job.delivery?.mode === "none") return "free_qa";
+  return "blocked";
+}
+
 /** Returns the effective enabled flag, defaulting missing values to enabled. */
 export function isJobEnabled(job: Pick<CronJob, "enabled">): boolean {
   return job.enabled ?? true;
@@ -722,7 +738,7 @@ export function recomputeNextRunsForMaintenance(
 export function nextWakeAtMs(state: CronServiceState) {
   const jobs = state.store?.jobs ?? [];
   const enabled = jobs.filter(
-    (j) => isJobEnabled(j) && hasScheduledNextRunAtMs(j.state.nextRunAtMs),
+    (j) => isJobEnabled(j) && neoCronLane(j) !== "blocked" && hasScheduledNextRunAtMs(j.state.nextRunAtMs),
   );
   if (enabled.length === 0) {
     return undefined;

@@ -21,9 +21,34 @@ neo_volume_root="${OPENCLAW_STATE_DIR:-/home/node/.openclaw}"
 # P0 Digital Ambush QA: canonical installed Chromium only. Prevent additional
 # workspace-local Playwright and Puppeteer cache downloads on every QA run.
 # This is inherited by the EXISTING gateway, agent bus and browser workers.
-export PLAYWRIGHT_BROWSERS_PATH="$neo_volume_root/ms-playwright"
+# All new disposable dependency and browser caches are outside the volume.
+# A private directory per container boot avoids following pre-existing symlinks.
+neo_ephemeral_root="$(mktemp -d /tmp/neo-runtime.XXXXXXXX)"
+export NEO_EPHEMERAL_BUILD_ROOT="$neo_ephemeral_root/build"
+export XDG_CACHE_HOME="$neo_ephemeral_root/cache"
+export npm_config_cache="$neo_ephemeral_root/npm-cache"
+export npm_config_store_dir="$neo_ephemeral_root/pnpm-store"
+export YARN_CACHE_FOLDER="$neo_ephemeral_root/yarn-cache"
+export PUPPETEER_CACHE_DIR="$neo_ephemeral_root/puppeteer"
+export PLAYWRIGHT_BROWSERS_PATH="$neo_ephemeral_root/ms-playwright"
+export TMPDIR="$neo_ephemeral_root/tmp"
+mkdir -p "$NEO_EPHEMERAL_BUILD_ROOT" "$XDG_CACHE_HOME" "$npm_config_cache" "$npm_config_store_dir" "$YARN_CACHE_FOLDER" "$PUPPETEER_CACHE_DIR" "$PLAYWRIGHT_BROWSERS_PATH" "$TMPDIR"
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 export PUPPETEER_SKIP_DOWNLOAD=1
+# The image supplies the exact pinned Playwright browser. Keep the old mounted
+# browser as recovery evidence until a verified live migration; never touch profiles.
+if [ -d /opt/neo-browser-seed ]; then
+  cp -R /opt/neo-browser-seed/. "$PLAYWRIGHT_BROWSERS_PATH/"
+else
+  echo "[neo-browser-cache] image_seed_missing; preserving old browser for investigation" >&2
+fi
+for legacy_dir in "$neo_volume_root"/ms-playwright/chromium_headless_shell-* "$neo_volume_root"/ms-playwright/chromium-*; do
+  [ -d "$legacy_dir" ] || continue
+  for candidate in "$legacy_dir/chrome-headless-shell-linux64/chrome-headless-shell" "$legacy_dir/chrome-linux64/chrome" "$legacy_dir/chrome-linux/chrome"; do
+    if [ -x "$candidate" ]; then export NEO_LEGACY_CHROMIUM_PATH="$candidate"; break 2; fi
+  done
+done
+echo "[neo-storage] disposable_root=ephemeral dependency_worktree_required=true persistent_history_preserved=true"
 canonical_chromium=""
 for browser_dir in "$PLAYWRIGHT_BROWSERS_PATH"/chromium_headless_shell-* "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*; do
   [ -d "$browser_dir" ] || continue
@@ -230,7 +255,7 @@ neo_config_set session.maintenance.mode "warn"
 
 # Founder-approved hourly self-check. Persist through deployments in the canonical startup script.
 # No separate scheduler or external send channel; existing gateway and budgets still apply.
-neo_config_set cron.enabled "false" --strict-json
+neo_config_set cron.enabled "true" --strict-json
 neo_config_set agents.defaults.heartbeat.every "0m"
 # NEO 2026-11-18 (Railway Neil): persist the agent turn ceiling across redeploys.
 # Without this, every Railway deploy reset it to the 240s default and long tool
@@ -362,7 +387,6 @@ NODE
 printf '%s\n' "$neo_proxy_report"
 if printf '%s\n' "$neo_proxy_report" | grep -Fxq '[neo-free-qa-admission] ready=true'; then
   export OPENCLAW_NEO_FREE_QA_READY=1
-  neo_config_set cron.enabled "true" --strict-json
 fi
 
 deepseek_provider_json="$(

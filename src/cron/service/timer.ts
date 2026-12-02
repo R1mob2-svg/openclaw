@@ -1,4 +1,5 @@
 /** Cron timer loop, execution, catch-up, and run-result state transitions. */
+import { statfsSync } from "node:fs";
 import { resolveFailoverReasonFromError } from "../../agents/failover-error.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { CronConfig, CronRetryOn } from "../../config/types.cron.js";
@@ -69,6 +70,7 @@ import {
   errorBackoffMs,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  neoCronLane,
   nextWakeAtMs,
   recomputeNextRunsForMaintenance,
   recordScheduleComputeError,
@@ -1460,7 +1462,7 @@ function isRunnableJob(params: {
   if (!job.state) {
     job.state = {};
   }
-  if (!isJobEnabled(job)) {
+  if (!isJobEnabled(job) || neoCronLane(job) === "blocked") {
     return false;
   }
   if (params.skipJobIds?.has(job.id)) {
@@ -1906,6 +1908,20 @@ export async function executeJobCore(
 
   if (abortSignal?.aborted) {
     return resolveAbortError();
+  }
+  const neoLane = neoCronLane(job);
+  if (neoLane === "blocked") {
+    return { status: "skipped", error: "NEO_CRON_JOB_NOT_ADMITTED" };
+  }
+  if (neoLane === "maintenance") {
+    // Do not interpret the legacy agent prompt or arbitrary command argv.
+    // The existing volume guardian owns pruning and native log rotation.
+    const root = process.env.OPENCLAW_STATE_DIR || "/home/node/.openclaw";
+    const disk = statfsSync(root);
+    const usedPercent = disk.blocks > 0 ? Math.round(100 * (disk.blocks - disk.bfree) / disk.blocks) : null;
+    const summary = JSON.stringify({ kind: "neo-volume-selfcheck", usedPercent, availableBytes: disk.bavail * disk.bsize, llm_calls: 0 });
+    state.deps.log.info({ summary }, "neo-cron: deterministic volume selfcheck");
+    return { status: "ok", summary, delivered: false, deliveryAttempted: false };
   }
   if (job.sessionTarget === "main") {
     return await executeMainSessionCronJob(state, job, abortSignal, waitWithAbort);

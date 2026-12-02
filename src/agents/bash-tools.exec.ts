@@ -1213,6 +1213,29 @@ function resolveNotifyOnExitEmptySuccess(defaults?: ExecToolDefaults): boolean {
   return normalizeChatChannelId(defaults?.messageProvider) !== null;
 }
 
+/** Protect the Railway NEO volume from accidental dependency/build churn.
+ * This is a native exec preflight, not a security sandbox or a second shell.
+ * Explicitly separate disposable build worktrees from durable source/history. */
+export async function assertNeoDisposableBuildWorkdir(command: string, workdir?: string): Promise<void> {
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY !== "1") return;
+  const disposableCommand = /\b(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add|build|run\s+(?:build|test|lint|typecheck)|test)\b|\b(?:npx|pnpm\s+exec)\s+(?:vite|vitest|tsc|playwright(?:-core)?)\b/i;
+  if (!disposableCommand.test(command)) return;
+  const root = process.env.NEO_EPHEMERAL_BUILD_ROOT;
+  if (!root || !workdir) throw new Error("NEO_EPHEMERAL_BUILD_REQUIRED: use a worktree under NEO_EPHEMERAL_BUILD_ROOT");
+  const [realRoot, realCwd] = await Promise.all([fs.realpath(root), fs.realpath(workdir)]);
+  const rel = path.relative(realRoot, realCwd);
+  if (!realRoot.startsWith("/tmp/neo-runtime.") || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+    throw new Error("NEO_EPHEMERAL_BUILD_REQUIRED: install/build/test in a disposable worktree, not persistent source");
+  }
+  // Directory changes, target overrides and compound shells can defeat a
+  // verified workdir. Keep the build invocation separate and explicit.
+  if (/[;&|<>\x60\n\r]/.test(command) || command.includes("$(") ||
+      /(?:^|\s)(?:--prefix|--cwd|--dir|--global|-g|-C)(?:=|\s|$)/.test(command) ||
+      /\b(?:cd|pushd)\s/.test(command)) {
+    throw new Error("NEO_EPHEMERAL_BUILD_REQUIRED: use an explicit workdir and one install/build/test command");
+  }
+}
+
 /** Creates an exec tool instance with runtime defaults and approval policy wiring. */
 export function createExecTool(
   defaults?: ExecToolDefaults,
@@ -1568,6 +1591,7 @@ export function createExecTool(
         workdir = resolveWorkdir(rawWorkdir, warnings);
       }
       rejectUnsafeExecControlShellCommand(params.command);
+      if (host !== "node") await assertNeoDisposableBuildWorkdir(params.command, workdir);
 
       const inheritedBaseEnv = coerceEnv(process.env);
       const resolvedExecEnvState = getResolvedExecEnvPreparedState(params);

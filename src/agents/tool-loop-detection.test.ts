@@ -1313,3 +1313,27 @@ describe("tool-loop-detection", () => {
     });
   });
 });
+
+
+describe("Railway Neo three-call no-progress protection", () => {
+  it("vetoes the third identical execution but allows changing results and intervening work", () => {
+    vi.stubEnv("OPENCLAW_NEO_PROXY_ONLY", "1");
+    try {
+      const args = { path: "/fixture" };
+      const same = createState();
+      recordSuccessfulCall(same, "read", args, { content: [{ type: "text", text: "same" }] }, 1);
+      expect(detectToolCallLoop(same, "read", args).stuck).toBe(false);
+      recordSuccessfulCall(same, "read", args, { content: [{ type: "text", text: "same" }] }, 2);
+      expect(detectToolCallLoop(same, "read", args)).toMatchObject({ stuck: true, level: "critical", count: 3 });
+      recordSuccessfulCall(same, "read", { path: "/other" }, "different step", 3);
+      expect(detectToolCallLoop(same, "read", args).stuck).toBe(false);
+      const progress = createState();
+      recordSuccessfulCall(progress, "read", args, "before", 1);
+      recordSuccessfulCall(progress, "read", args, "after", 2);
+      expect(detectToolCallLoop(progress, "read", args).stuck).toBe(false);
+      expect(detectToolCallLoop(same, "read", args, undefined, { runId: "another-run" }).stuck).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

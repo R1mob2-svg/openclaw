@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
 import { createGeorgeIncidentReceiver } from "./neo-bghl-george-bridge.mjs";
@@ -9,6 +9,7 @@ const API_VERSION = "2022-11-28";
 const DEFAULT_INTERVAL_MS = 30 * 60 * 1000; // Founder: no one-minute polling.
 const DEFAULT_EXECUTION_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_NEO_DISPATCH_TIMEOUT_MS = 900_000;
+const RECEIPT_RESERVE_MS = 30_000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 const EXECUTABLE_NEO_COMMANDS = new Set(["GEMINX_AUTONOMOUS_TASK_V1"]);
 const TITLE_PREFIX = "AGENT_MESSAGE_BUS:";
@@ -42,9 +43,10 @@ function executionMaxAgeMs() {
 }
 
 function neoDispatchTimeoutMs() {
-  const raw = Number(env("GEMINX_AGENT_BUS_NEO_DISPATCH_TIMEOUT_MS"));
-  if (!Number.isFinite(raw)) return DEFAULT_NEO_DISPATCH_TIMEOUT_MS;
-  return Math.max(120_000, Math.min(930_000, Math.floor(raw)));
+  const configured = env("GEMINX_AGENT_BUS_NEO_DISPATCH_TIMEOUT_MS");
+  const raw = configured ? Number(configured) : NaN;
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_NEO_DISPATCH_TIMEOUT_MS;
+  return Math.max(120_000, Math.min(DEFAULT_NEO_DISPATCH_TIMEOUT_MS, Math.floor(raw)));
 }
 
 function runtimeRoot() {
@@ -85,8 +87,16 @@ function executionReceiptPath(messageId) {
 
 function atomicWrite(filePath, value) {
   const temp = `${filePath}.${process.pid}.agent-bus.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2), "utf8");
+  const fd = openSync(temp, "w", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(value, null, 2), "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(temp, filePath);
+  const parentFd = openSync(path.dirname(filePath), "r");
+  try { fsyncSync(parentFd); } finally { closeSync(parentFd); }
 }
 
 function parseFields(body) {
@@ -382,6 +392,63 @@ async function neoGatewayListening(fetchImpl = fetch) {
   }
 }
 
+// Reuse the existing dispatch/receipt stores. An uncertain execution is never
+// re-issued blindly after a process restart or transport failure.
+function persistNeoTerminal(stateFile, receiptFile, state, status, responseText) {
+  const observedAt = new Date().toISOString();
+  const receipt = {
+    schema_version: "openclaw.neo-agent-message-bus-receipt.v1",
+    message_id: state.message_id,
+    correlation_id: state.correlation_id,
+    status,
+    attempts: state.attempts,
+    response: boundedReceiptText(responseText),
+    observed_at: observedAt,
+  };
+  atomicWrite(stateFile, { ...state, phase: "CHECKPOINTED", terminal_receipt: receipt });
+  atomicWrite(receiptFile, receipt);
+  atomicWrite(stateFile, { ...state, phase: status, terminal_receipt: receipt });
+  return receipt;
+}
+
+function recoverNeoDispatchCheckpoints() {
+  const dir = path.join(commsRoot(), "dispatch");
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    if (!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue;
+    const stateFile = path.join(dir, name);
+    let state = readJsonFile(stateFile, null);
+    if (!state) continue;
+    const id = name.slice(0, -5);
+    if (!SAFE_ID.test(id)) continue;
+    // Legacy dispatch records contain attempts but no phase. Treat them as
+    // uncertain executions, not permission to run a mutation a second time.
+    if (!state.phase && Number(state.attempts) > 0) {
+      const message = readJsonFile(messagePath(id), null);
+      if (message?.message_id !== id || !message.correlation_id) continue;
+      state = { ...state, message_id: id, correlation_id: message.correlation_id, phase: "EXECUTING" };
+    }
+    if (!["CLAIMED", "EXECUTING", "CHECKPOINTED"].includes(state.phase)) continue;
+    if (state.message_id !== id) continue;
+    const receiptFile = executionReceiptPath(id);
+    if (existsSync(receiptFile)) {
+      const receipt = readJsonFile(receiptFile, null);
+      if (receipt?.message_id === id && typeof receipt.status === "string") {
+        atomicWrite(stateFile, { ...state, phase: receipt.status, terminal_receipt: receipt });
+      }
+      continue;
+    }
+    if (state.phase === "CHECKPOINTED" && state.terminal_receipt?.message_id === state.message_id) {
+      atomicWrite(receiptFile, state.terminal_receipt);
+      atomicWrite(stateFile, { ...state, phase: state.terminal_receipt.status });
+    } else {
+      persistNeoTerminal(stateFile, receiptFile, state, "INTERRUPTED",
+        "Runtime restarted before a terminal receipt. Reconcile the existing objective and any mutations before resuming.");
+    }
+    console.log("[agent-message-bus] action=checkpoint_recovered message_id=" + state.message_id);
+  }
+}
+
 async function dispatchNeoMessage(repo, issue, token, message) {
   if (!shouldDispatchToNeo(message)) return false;
   const receiptFile = executionReceiptPath(message.message_id);
@@ -408,10 +475,18 @@ async function dispatchNeoMessage(repo, issue, token, message) {
   }
 
   const nextAttempts = attempts + 1;
-  atomicWrite(stateFile, {
+  const startedAt = Date.now();
+  const executionDeadline = startedAt + neoDispatchTimeoutMs();
+  const dispatchState = {
+    message_id: message.message_id,
+    correlation_id: message.correlation_id,
     attempts: nextAttempts,
-    last_attempt_at: new Date().toISOString(),
-  });
+    last_attempt_at: new Date(startedAt).toISOString(),
+    execution_deadline_ms: executionDeadline,
+    receipt_deadline_ms: executionDeadline + RECEIPT_RESERVE_MS,
+    phase: "CLAIMED",
+  };
+  atomicWrite(stateFile, dispatchState);
 
   let terminalStatus = "BLOCKED";
   let terminalText = "";
@@ -421,6 +496,7 @@ async function dispatchNeoMessage(repo, issue, token, message) {
       terminalText = "Background bus poll blocked from calling LLM (userInitiated !== true).";
       throw new Error(terminalText);
     }
+    atomicWrite(stateFile, { ...dispatchState, phase: "EXECUTING" });
     const response = await fetch("http://127.0.0.1:8080/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -436,7 +512,7 @@ async function dispatchNeoMessage(repo, issue, token, message) {
       }),
       signal:
         typeof AbortSignal.timeout === "function"
-          ? AbortSignal.timeout(neoDispatchTimeoutMs())
+          ? AbortSignal.timeout(Math.max(1, executionDeadline - Date.now()))
           : undefined,
     });
 
@@ -449,15 +525,7 @@ async function dispatchNeoMessage(repo, issue, token, message) {
     if (!terminalText) throw new Error("gateway_empty_response");
     terminalStatus = classifyNeoBusReply(terminalText);
 
-    atomicWrite(receiptFile, {
-      schema_version: "openclaw.neo-agent-message-bus-receipt.v1",
-      message_id: message.message_id,
-      correlation_id: message.correlation_id,
-      status: terminalStatus,
-      attempts: nextAttempts,
-      response: terminalText,
-      observed_at: new Date().toISOString(),
-    });
+    persistNeoTerminal(stateFile, receiptFile, dispatchState, terminalStatus, terminalText);
     console.log(
       `[agent-message-bus] action=executed message_id=${message.message_id} correlation_id=${message.correlation_id} status=${terminalStatus} attempts=${nextAttempts}`,
     );
@@ -486,16 +554,14 @@ async function dispatchNeoMessage(repo, issue, token, message) {
     console.log(
       `[agent-message-bus] action=dispatch_failed message_id=${message.message_id} attempt=${nextAttempts}/${MAX_DISPATCH_ATTEMPTS} error=${failure.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 160)}`,
     );
-    if (nextAttempts >= MAX_DISPATCH_ATTEMPTS) {
-      atomicWrite(receiptFile, {
-        schema_version: "openclaw.neo-agent-message-bus-receipt.v1",
-        message_id: message.message_id,
-        correlation_id: message.correlation_id,
-        status: terminalStatus,
-        attempts: nextAttempts,
-        error: boundedReceiptText(failure),
-        observed_at: new Date().toISOString(),
-      });
+    // Transport failure is ambiguous: the gateway may have executed a write.
+    // Never replay such work based on an empty HTTP response.
+    if (terminalStatus !== "SKIPPED_DETERMINISTIC") {
+      terminalStatus = terminalText.startsWith("gateway_http_") && /^gateway_http_4\d\d$/.test(terminalText)
+        ? "BLOCKED" : "INTERRUPTED";
+    }
+    if (!existsSync(receiptFile)) {
+      persistNeoTerminal(stateFile, receiptFile, dispatchState, terminalStatus, failure);
       try {
         await postIssueReceipt(repo, Number(issue.number), token, message, terminalStatus, failure);
       } catch {}
@@ -692,6 +758,7 @@ async function waitForGatewayOnBoot(maxWaitMs = 120_000) {
   return false;
 }
 console.log(`[agent-message-bus] started interval_ms=${intervalMs()} repos=${repos().join(",")}`);
+recoverNeoDispatchCheckpoints();
 const readyAtBoot = await waitForGatewayOnBoot();
 console.log(`[agent-message-bus] gateway_ready_on_boot=${readyAtBoot}`);
 if (readyAtBoot) await guardedSweep();

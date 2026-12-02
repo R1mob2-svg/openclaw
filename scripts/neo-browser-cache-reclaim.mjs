@@ -101,7 +101,7 @@ function scanVersion(candidate, device, nowMs) {
 }
 export function reclaimBrowserCaches({
   root = "/home/node/.openclaw",
-  canonicalBrowser = process.env.CHROMIUM_PATH,
+  canonicalBrowser = process.env.NEO_LEGACY_CHROMIUM_PATH || process.env.CHROMIUM_PATH,
   apply = false,
   nowMs = Date.now(),
   probe,

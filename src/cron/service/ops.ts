@@ -31,6 +31,7 @@ import {
   isJobEnabled,
   isJobDue,
   nextWakeAtMs,
+  neoCronLane,
   recomputeNextRuns,
   recomputeNextRunsForMaintenance,
 } from "./jobs.js";
@@ -214,46 +215,17 @@ async function ensureLoadedForRead(state: CronServiceState) {
 }
 
 /** Starts the cron service, recovers interrupted runs, catches up missed jobs, and arms the timer. */
-const NEO_QA_CRON_ID = "1d1d223d-34cc-48a7-9d48-87e487c54f28";
-const NEO_QA_CRON_MODEL = "geminx-deepseek/geminx-google-qa";
-
-function neoFreeCronAllowed(job: { id: string; sessionTarget?: string; payload: {kind: string; model?: string; fallbacks?: string[]; thinking?: string} }): boolean {
-  return process.env.OPENCLAW_NEO_FREE_QA_READY === "1" && job.id === NEO_QA_CRON_ID && job.sessionTarget === "isolated" && job.payload.kind === "agentTurn" && job.payload.model === NEO_QA_CRON_MODEL && Array.isArray(job.payload.fallbacks) && job.payload.fallbacks.length === 0 && job.payload.thinking === "off";
-}
-
 export async function start(state: CronServiceState) {
   state.stopped = false;
   if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
-    try {
-      await locked(state, async () => {
-        await ensureLoaded(state, { skipRecompute: true });
-        const matches = (state.store?.jobs ?? []).filter((job) => job.id === NEO_QA_CRON_ID);
-        const job = matches[0];
-        if (matches.length !== 1 || !job || job.payload.kind !== "agentTurn") {
-          state.deps.cronEnabled = false;
-          state.deps.log.warn({ code: "EXISTING_QA_CRON_NOT_FOUND", storage: "sqlite" }, "neo-ambush-cron: blocked");
-          return;
-        }
-        const changed = job.payload.model !== NEO_QA_CRON_MODEL || !Array.isArray(job.payload.fallbacks) || job.payload.fallbacks.length !== 0 || job.payload.thinking !== "off";
-        if (changed) {
-          job.payload = { ...job.payload, model: NEO_QA_CRON_MODEL, fallbacks: [], thinking: "off" };
-          await persist(state);
-        }
-        await ensureLoaded(state, { forceReload: true, skipRecompute: true });
-        const readback = state.store?.jobs.find((entry) => entry.id === NEO_QA_CRON_ID);
-        if (!readback || readback.payload.kind !== "agentTurn" || readback.payload.model !== NEO_QA_CRON_MODEL || !Array.isArray(readback.payload.fallbacks) || readback.payload.fallbacks.length !== 0 || readback.payload.thinking !== "off") {
-          throw new Error("QA_CRON_READBACK_FAILED");
-        }
-        // Do not silently enable any unrelated legacy job or main-session lane.
-        if (!neoFreeCronAllowed(readback) || (state.store?.jobs ?? []).some((entry) => entry.enabled && entry.id !== NEO_QA_CRON_ID)) {
-          state.deps.cronEnabled = false;
-        }
-        state.deps.log.info({ storage: "sqlite", job_id: NEO_QA_CRON_ID, model: NEO_QA_CRON_MODEL, paid_fallbacks: 0, changed, scheduler_enabled: state.deps.cronEnabled, free_billing_ready: process.env.OPENCLAW_NEO_FREE_QA_READY === "1" }, "neo-ambush-cron: readback verified");
-      });
-    } catch {
-      state.deps.cronEnabled = false;
-      state.deps.log.warn({ code: "QA_CRON_SQLITE_MIGRATION_FAILED", storage: "sqlite" }, "neo-ambush-cron: blocked");
-    }
+    // Preserve native SQLite job definitions. A billing/identity mismatch
+    // blocks only the affected job at selection and execution, not maintenance.
+    await locked(state, async () => {
+      await ensureLoaded(state, { skipRecompute: true });
+      for (const job of state.store?.jobs ?? []) {
+        state.deps.log.info({ storage: "sqlite", job_id: job.id, job_name: job.name, payload_kind: job.payload.kind, enabled: isJobEnabled(job), lane: neoCronLane(job) }, "neo-cron: existing job admission");
+      }
+    });
   }
   if (!state.deps.cronEnabled) {
     state.deps.log.info({ enabled: false }, "cron: disabled");
@@ -826,7 +798,7 @@ async function inspectManualRunPreflight(
     // persist does not block manual triggers for up to STUCK_RUN_MS (#17554).
     recomputeNextRunsForMaintenance(state);
     const job = findJobOrThrow(state, id);
-    if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1" && !neoFreeCronAllowed(job)) {
+    if (neoCronLane(job) === "blocked") {
       return { ok: true, ran: false, reason: "invalid-spec" as const };
     }
     try {
@@ -888,7 +860,7 @@ async function prepareManualRun(
       return { ok: true, ran: false, reason: "stopped" as const };
     }
     const job = findJobOrThrow(state, id);
-    if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1" && !neoFreeCronAllowed(job)) {
+    if (neoCronLane(job) === "blocked") {
       return { ok: true, ran: false, reason: "invalid-spec" as const };
     }
     if (typeof job.state.runningAtMs === "number") {
