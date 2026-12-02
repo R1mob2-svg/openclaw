@@ -1417,6 +1417,19 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string) {
   scheduleChatScroll(host as unknown as Parameters<typeof scheduleChatScroll>[0]);
 }
 
+/** Keep unsent work in the existing persisted queue when a predecessor fails.
+ * Never replay an accepted run: its tool mutations may already have happened. */
+export function holdQueuedChatAfterInterruption(host: ChatHost, sessionKey: string, runId?: string | null) {
+  const queue = readChatQueueForSession(host, sessionKey);
+  const next = queue.map((item): ChatQueueItem =>
+    !item.pendingRunId && !item.sendRunId && !item.sendState
+      ? { ...item, sendState: "waiting-recovery", sendError: `Previous run ${runId ?? "unknown"} was interrupted. Reconcile its work before retrying this unsent message.` }
+      : item,
+  );
+  writeChatQueueForSession(host, sessionKey, next);
+  persistQueuedMessagesForSession(host, sessionKey);
+}
+
 async function flushChatQueue(host: ChatHost) {
   if (!host.connected || isChatBusy(host)) {
     return;
@@ -1427,6 +1440,7 @@ async function flushChatQueue(host: ChatHost) {
       item.sendState !== "sending" &&
       item.sendState !== "waiting-model" &&
       item.sendState !== "failed" &&
+      item.sendState !== "waiting-recovery" &&
       (item.sessionKey == null || item.sessionKey === host.sessionKey),
   );
   if (nextIndex < 0) {
