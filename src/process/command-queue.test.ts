@@ -490,6 +490,37 @@ describe("command queue", () => {
     await expect(other).resolves.toBe("other");
   });
 
+  it("NEO timeout rejects caller but retains the lane until the timed-out execution settles", async () => {
+    const lane = "neo-strict-timeout-fixture";
+    setCommandLaneConcurrency(lane, 1);
+    vi.stubEnv("OPENCLAW_NEO_PROXY_ONLY", "1");
+    vi.useFakeTimers();
+    const release = createDeferred();
+    try {
+      const first = enqueueCommandInLane(lane, async () => {
+        await release.promise;
+        return "late completion";
+      }, { taskTimeoutMs: 25 });
+      const rejected = expect(first).rejects.toBeInstanceOf(CommandLaneTaskTimeoutError);
+      let secondRan = false;
+      const second = enqueueCommandInLane(lane, async () => {
+        secondRan = true;
+        return "second";
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await rejected;
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
+      expect(secondRan).toBe(false);
+      release.resolve();
+      await expect(second).resolves.toBe("second");
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 0, queuedCount: 0 });
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("task timeout releases a stuck lane and drains queued work", async () => {
     const lane = `timeout-lane-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     setCommandLaneConcurrency(lane, 1);
