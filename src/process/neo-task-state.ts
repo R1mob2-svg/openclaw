@@ -74,7 +74,31 @@ export class NeoTaskState {
       // recovery requires exclusive gateway ownership and an expired old lease.
       const active = this.db.prepare("SELECT id FROM neo_task_ownership WHERE status IN ('CLAIMED','IN_PROGRESS')").get();
       if (active) return "waiting";
-      const head = this.db.prepare("SELECT id FROM neo_task_ownership WHERE status='QUEUED' ORDER BY seq LIMIT 1").get() as { id: string } | undefined;
+      // A queued successor is not eligible merely because its predecessor
+      // is still PENDING (the dispatch has not yet attached its native runner).
+      // Scan the FIFO in the same transaction, block missing/failed dependencies,
+      // and let independent work progress without stealing an active lease.
+      const candidates = this.db.prepare("SELECT * FROM neo_task_ownership WHERE status='QUEUED' ORDER BY seq").all() as NeoTaskRow[];
+      let head: NeoTaskRow | undefined;
+      for (const candidate of candidates) {
+        let predecessor: unknown;
+        try { predecessor = (JSON.parse(candidate.descriptor) as {predecessor?: unknown}).predecessor; }
+        catch {
+          this.blockPending(candidate.id, "TASK_DESCRIPTOR_CORRUPT", now);
+          continue;
+        }
+        if (predecessor !== undefined) {
+          const parent = typeof predecessor === "string" && predecessor !== candidate.id ? this.get(predecessor) : undefined;
+          if (!parent || parent.status === "BLOCKED" || parent.seq >= candidate.seq) {
+            this.blockPending(candidate.id, "PREDECESSOR_REQUIRES_RECONCILIATION", now);
+            continue;
+          }
+          if (parent.status !== "COMPLETED") continue;
+        }
+        head = candidate;
+        break;
+      }
+      if (this.get(id)?.status === "BLOCKED") return "terminal";
       if (head?.id !== id || row.status !== "QUEUED") return "waiting";
       const changed = this.db.prepare("UPDATE neo_task_ownership SET status='CLAIMED',owner=?,lease_until=?,updated_at=? WHERE id=? AND status='QUEUED'")
         .run(this.owner, now+this.leaseMs, now, id);
