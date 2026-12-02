@@ -1011,15 +1011,6 @@ function handleTerminalChatEvent(
     payload?.runId,
   );
   const runId = payload?.runId;
-  if (state !== "final") {
-    holdQueuedChatAfterInterruption(
-      host as unknown as Parameters<typeof holdQueuedChatAfterInterruption>[0],
-      host.sessionKey,
-      runId,
-    );
-    resetToolStream(toolHost);
-    return false;
-  }
   const refreshTarget = runId ? host.refreshSessionsAfterChat.get(runId) : undefined;
   if (runId && refreshTarget) {
     host.refreshSessionsAfterChat.delete(runId);
@@ -1029,6 +1020,15 @@ function handleTerminalChatEvent(
         ...scopedAgentListParamsForRefreshTarget(host, refreshTarget),
       });
     }
+  }
+  if (state !== "final") {
+    holdQueuedChatAfterInterruption(
+      host as unknown as Parameters<typeof holdQueuedChatAfterInterruption>[0],
+      host.sessionKey,
+      runId,
+    );
+    resetToolStream(toolHost);
+    return false;
   }
   // Reload history when tools were used only if the terminal event did not carry
   // a renderable assistant message. Source-reply finals already contain the UI
