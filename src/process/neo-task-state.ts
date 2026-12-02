@@ -10,7 +10,13 @@ export type NeoTaskRow = {
   receipt: string | null; updated_at: number;
 };
 export class NeoTaskState {
-  constructor(readonly db: DatabaseSync, readonly owner: string, readonly leaseMs = 60_000) {
+  readonly db: DatabaseSync;
+  readonly owner: string;
+  readonly leaseMs: number;
+  constructor(db: DatabaseSync, owner: string, leaseMs = 60_000) {
+    this.db = db;
+    this.owner = owner;
+    this.leaseMs = leaseMs;
     db.exec(`
       CREATE TABLE IF NOT EXISTS neo_task_ownership (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
