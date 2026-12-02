@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { resolveStorePath } from "../../../config/sessions.js";
+import { blockNeoPending } from "../../../process/neo-task-runtime.js";
 import { withGeminxTurnContext } from "../../../gateway/geminx-turn-context.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { appendSessionTranscriptEvent } from "../../../config/sessions/transcript-append.js";
@@ -706,17 +707,19 @@ export function scheduleFollowupDrain(
       }
     } catch (error) {
       const turn = item.run.geminxTurnContext;
-      if (!turn?.id.startsWith("neo-ui-") || isFollowupRunDeferredError(error)) {
+      const ownerId = turn?.userInitiated === false ? turn.taskId : turn?.id;
+      if (!ownerId?.startsWith("neo-ui-") || isFollowupRunDeferredError(error)) {
         throw error;
       }
       // Hold the existing queue before awaiting storage. Do not replay uncertain
       // mutations, including after a later kick from another inbound message.
-      const interruption = { turnId: turn.id, receiptPersisted: false };
+      blockNeoPending(ownerId, "NATIVE_FOLLOWUP_INTERRUPTED_BEFORE_COMPLETION");
+      const interruption = { turnId: ownerId, receiptPersisted: false };
       queue.interruption = interruption;
       const sessionId = item.nativeInterruption?.sessionId ?? item.run.sessionId;
       const sessionFile = item.nativeInterruption?.sessionFile ?? item.run.sessionFile;
       const describe = (entry: FollowupRun) => ({
-        turnId: entry.run.geminxTurnContext?.id,
+        turnId: entry.run.geminxTurnContext?.userInitiated === false ? entry.run.geminxTurnContext.taskId : entry.run.geminxTurnContext?.id,
         messageId: entry.messageId,
         enqueuedAt: entry.enqueuedAt,
         objective: redactSecrets(entry.transcriptPrompt ?? entry.prompt),
@@ -748,7 +751,7 @@ export function scheduleFollowupDrain(
             held: queue.items
               .filter((entry) => entry !== item &&
                 entry.run.sessionId === item.run.sessionId &&
-                entry.run.geminxTurnContext?.id.startsWith("neo-ui-"))
+                (entry.run.geminxTurnContext?.userInitiated === false || entry.run.geminxTurnContext?.id.startsWith("neo-ui-")))
               .map(describe),
             recovery: "reconcile_existing_tool_mutations_before_resume",
           },
