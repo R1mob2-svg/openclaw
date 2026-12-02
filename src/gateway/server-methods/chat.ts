@@ -145,6 +145,7 @@ import { stripEnvelopeFromMessage } from "../chat-sanitize.js";
 import { augmentChatHistoryWithCliSessionImports } from "../cli-session-history.js";
 import { isSuppressedControlReplyText } from "../control-reply-text.js";
 import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
+import { blockNeoPending, neoDurableTasksEnabled, neoNativeRecovery, persistNeoPending } from "../../process/neo-task-runtime.js";
 import {
   attachManagedOutgoingImagesToMessage,
   cleanupManagedOutgoingImageRecords,
@@ -3520,7 +3521,22 @@ export const chatHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    const trustedTurn: GeminxTurnContext | undefined =
+        isOperatorUiClient(clientInfo) &&
+        !p.systemInputProvenance &&
+        !p.systemProvenanceReceipt &&
+        !suppressCommandInterpretation &&
+        !explicitOriginResult.value &&
+        p.deliver !== true
+          ? { id: `neo-ui-${neoDurableTasksEnabled() ? createHash("sha256").update(JSON.stringify([sessionKey,agentId,clientRunId])).digest("hex") : randomUUID()}`, startedAtMs: Date.now(), userInitiated: true }
+          : undefined;
     try {
+      if (trustedTurn && neoDurableTasksEnabled()) {
+        const recovery = backingSessionId && normalizedAttachments.length === 0
+          ? neoNativeRecovery({agentId,sessionId:backingSessionId,sessionKey,message:rawMessage})
+          : undefined;
+        persistNeoPending(trustedTurn.id, {runId:clientRunId,sessionId:backingSessionId,sessionKey,objective:rawMessage,recovery});
+      }
       const serverTiming = shouldIncludeChatSendAckServerTiming(clientInfo)
         ? {
             receivedToAckMs: roundedChatSendTimingMs(performance.now() - chatSendReceivedAtMs),
@@ -3902,17 +3918,6 @@ export const chatHandlers: GatewayRequestHandlers = {
         }
         emitServerTiming("first-assistant-event", undefined, dispatchStartedAtMs);
       };
-      // Only an authenticated operator UI chat, not an injected system event or
-      // routed delivery, can establish a foreground model-proxy turn.
-      const trustedTurn: GeminxTurnContext | undefined =
-        isOperatorUiClient(clientInfo) &&
-        !p.systemInputProvenance &&
-        !p.systemProvenanceReceipt &&
-        !suppressCommandInterpretation &&
-        !explicitOriginResult.value &&
-        p.deliver !== true
-          ? { id: `neo-ui-${randomUUID()}`, startedAtMs: Date.now(), userInitiated: true }
-          : undefined;
       void measureDiagnosticsTimelineSpan(
         "gateway.chat_send.dispatch_inbound",
         async () => {
@@ -4912,6 +4917,7 @@ export const chatHandlers: GatewayRequestHandlers = {
           );
         })
         .catch(async (err: unknown) => {
+          if (trustedTurn) blockNeoPending(trustedTurn.id, "GATEWAY_DISPATCH_FAILED_BEFORE_NATIVE_EXECUTION");
           const emitAfterError =
             userTurnRecorder.hasPersisted() || userTurnRecorder.isBlocked()
               ? Promise.resolve()
@@ -4951,6 +4957,7 @@ export const chatHandlers: GatewayRequestHandlers = {
           context.removeChatRun(clientRunId, clientRunId, sessionKey);
         });
     } catch (err) {
+      if (trustedTurn) blockNeoPending(trustedTurn.id, "GATEWAY_ADMISSION_FAILED");
       activeRunAbort.cleanup({ force: true });
       clearAgentRunContext(clientRunId, lifecycleGeneration);
       clearActiveChatSendDedupeRun(context.dedupe, activeChatSendDedupeKey, clientRunId);
