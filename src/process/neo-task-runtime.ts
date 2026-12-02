@@ -78,12 +78,21 @@ export function classifyNeoExecution(result: unknown): { status: "COMPLETED" | "
     payloadCount:payloads.length, objectiveVerified:false,
   }};
 }
+export function invalidateNeoRecovery(id: string): void {
+  if (!neoDurableTasksEnabled()) return;
+  const store = state();
+  const row = store.get(id);
+  if (!row || row.status !== "PENDING") return;
+  const descriptor = JSON.parse(row.descriptor) as TaskDescriptor;
+  delete descriptor.recovery;
+  store.attachRecovery(id, descriptor);
+}
 export function blockNeoPending(id: string, reason: string): void {
   if (neoDurableTasksEnabled()) state().blockPending(id, reason);
 }
 /** Called after the existing gateway process lock has been acquired, before
  * opening the gateway listener. A fresh process has no live callback closures.
- * Preserve orphan input and explicitly block it rather than replaying writes. */
+ * Restore never-started work; explicitly block uncertain writes. */
 export async function recoverNeoTaskRuntime(): Promise<void> {
   if (!neoDurableTasksEnabled() || runtime.recovered) return;
   const store = state();
@@ -157,6 +166,12 @@ export async function withNeoTask<T>(
     }
     // The persistent gateway process lock fences old processes. A still-live
     // local lease is never stolen even if the clock passes lease_until.
+    const row = store.get(id);
+    const predecessor = row && (JSON.parse(row.descriptor) as TaskDescriptor).predecessor;
+    if (predecessor && store.get(predecessor)?.status === "BLOCKED") {
+      store.blockPending(id, "PREDECESSOR_REQUIRES_RECONCILIATION: " + predecessor);
+      throw new Error("NEO_TASK_PREDECESSOR_BLOCKED");
+    }
     const claim = store.claim(id);
     if (claim === "terminal") throw new Error("NEO_TASK_ALREADY_TERMINAL: " + id);
     if (claim === "claimed") break;
