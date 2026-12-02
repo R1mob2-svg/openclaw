@@ -23,7 +23,8 @@ export class CommandLaneClearedError extends Error {
 /**
  * Dedicated error type thrown when an active command exceeds its caller-owned
  * lane timeout. The underlying task may still be unwinding, but the lane is
- * released so queued work is not blocked forever.
+ * released so queued work is not blocked forever, except Railway NEO, where
+ * a timeout rejects the caller but retains the slot until teardown settles.
  */
 export class CommandLaneTaskTimeoutError extends Error {
   constructor(lane: string, timeoutMs: number) {
@@ -311,11 +312,22 @@ async function runQueueEntryTask(lane: string, entry: QueueEntry): Promise<unkno
     return await Promise.race([taskPromise, timeoutPromise]);
   } catch (err) {
     if (timedOut) {
-      void taskPromise.catch((lateErr: unknown) => {
+      const settled = taskPromise.catch((lateErr: unknown) => {
         diag.warn(
           `lane task rejected after timeout: lane=${lane} timeoutMs=${taskTimeoutMs} error="${String(lateErr)}"`,
         );
       });
+      if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
+        // A timeout is a caller failure, not evidence that tools have stopped.
+        // Notify the caller immediately but keep the physical lane ownership
+        // until the underlying promise settles. Never let the next queued
+        // mutation overlap an execution whose cancellation is unconfirmed.
+        entry.reject(err);
+        diag.warn(`neo lane timeout: holding active slot until execution settles lane=${lane}`);
+        await settled;
+      } else {
+        void settled;
+      }
     }
     throw err;
   } finally {
