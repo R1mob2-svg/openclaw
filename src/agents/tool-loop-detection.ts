@@ -567,11 +567,33 @@ export function detectToolCallLoop(
   scope?: ToolLoopDetectionScope,
 ): LoopDetectionResult {
   const resolvedConfig = resolveLoopDetectionConfig(config);
+  const history = selectHistoryForScope(state.toolCallHistory ?? [], scope);
+  const currentHash = hashToolCall(toolName, params);
+  // Railway Neo's existing guarded execution boundary: deny the third
+  // consecutive call only after two matching completed outcomes. Different
+  // results or intervening calls reset the streak; distinct useful work is not capped.
+  if (process.env.OPENCLAW_NEO_PROXY_ONLY === "1") {
+    const [previous, latest] = history.slice(-2);
+    if (
+      previous && latest &&
+      previous.toolName === toolName && latest.toolName === toolName &&
+      previous.argsHash === currentHash && latest.argsHash === currentHash &&
+      typeof previous.resultHash === "string" && previous.resultHash.length > 0 &&
+      previous.resultHash === latest.resultHash
+    ) {
+      return {
+        stuck: true,
+        level: "critical",
+        detector: "generic_repeat",
+        count: 3,
+        message: `TOOL_LOOP_NO_PROGRESS: blocked third consecutive ${toolName} call with identical arguments and outcomes. Change strategy or report BLOCKED with the last verified checkpoint.`,
+        warningKey: `neo-third:${currentHash}:${latest.resultHash}`,
+      };
+    }
+  }
   if (!resolvedConfig.enabled) {
     return { stuck: false };
   }
-  const history = selectHistoryForScope(state.toolCallHistory ?? [], scope);
-  const currentHash = hashToolCall(toolName, params);
   const unknownToolStreak = getUnknownToolRepeatStreak(history, toolName);
   const noProgress = getNoProgressStreak(history, toolName, currentHash);
   const noProgressStreak = noProgress.count;
