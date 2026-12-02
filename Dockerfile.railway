@@ -64,7 +64,7 @@ RUN /bin/bash -c 'set -euo pipefail; available="$(ldconfig -p)"; for so in \
 COPY . .
 # Run retention safety tests before package installation/build. Never ship a
 # guardian that can remove live sessions, source, locks or receipts.
-RUN node --test scripts/neo-volume-guardian.test.mjs
+RUN node --test scripts/neo-volume-guardian.test.mjs scripts/run-watchdog.test.mjs
 # Deterministic GPT factory QA handoff: no inference on idle, reject stale source hashes.
 RUN node --test scripts/neo-da-factory-qa-pickup.test.mjs
 # Fail the build if pruning touches canonical Chrome, fresh caches, profiles or agent records.
