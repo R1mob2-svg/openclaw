@@ -111,7 +111,12 @@ export async function recoverNeoTaskRuntime(): Promise<void> {
     let descriptor: TaskDescriptor;
     try { descriptor = JSON.parse(row.descriptor) as TaskDescriptor; }
     catch { store.blockPending(row.id,"RECOVERY_DESCRIPTOR_CORRUPT"); continue; }
-    if (!descriptor.recovery) {
+    if (row.checkpoint !== null) {
+      // The native prompt runner is not a verified step-replay adapter.
+      // A durable checkpoint is retained for reconciliation, never an excuse
+      // to replay the original prompt and repeat completed external effects.
+      store.blockPending(row.id,"CHECKPOINT_RECONCILIATION_REQUIRED");
+    } else if (!descriptor.recovery) {
       store.blockPending(row.id,"GATEWAY_RESTART_REATTACH_REQUIRED: original objective retained; no safe replay descriptor");
     } else if (descriptor.predecessor && store.get(descriptor.predecessor)?.status === "BLOCKED") {
       store.blockPending(row.id,"PREDECESSOR_REQUIRES_RECONCILIATION: "+descriptor.predecessor);
