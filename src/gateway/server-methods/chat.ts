@@ -1,7 +1,6 @@
 // Chat gateway methods implement chat.send/history/abort/inject/metadata and
 // bridge UI RPCs to agent dispatch, transcripts, media, and streaming state.
 import { createHash, randomUUID } from "node:crypto";
-import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -145,6 +144,7 @@ import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { stripEnvelopeFromMessage } from "../chat-sanitize.js";
 import { augmentChatHistoryWithCliSessionImports } from "../cli-session-history.js";
 import { isSuppressedControlReplyText } from "../control-reply-text.js";
+import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
 import {
   attachManagedOutgoingImagesToMessage,
   cleanupManagedOutgoingImageRecords,
@@ -3917,91 +3917,93 @@ export const chatHandlers: GatewayRequestHandlers = {
         "gateway.chat_send.dispatch_inbound",
         async () => {
           applyChatSendManagedMediaFields(ctx, await pluginBoundMediaFieldsPromise);
-          const dispatchResult = await withGeminxTurnContext(trustedTurn, () => dispatchInboundMessage({
-            ctx,
-            cfg,
-            dispatcher,
-            onSessionMetadataChanges: (changes) => {
-              for (const change of changes) {
-                emitSessionsChanged(context, change);
-              }
-            },
-            replyOptions: {
-              runId: clientRunId,
-              ...(isOperatorUiClient(clientInfo)
-                ? {
-                    promptCacheKey: resolveWebchatPromptCacheKey({
-                      agentId,
-                      provider: resolvedSessionModel.provider,
-                      model: resolvedSessionModel.model,
-                      sessionKey: activeRunScopeKey,
-                    }),
+          const dispatchResult = await withGeminxTurnContext(trustedTurn, () =>
+            dispatchInboundMessage({
+                ctx,
+                cfg,
+                dispatcher,
+                onSessionMetadataChanges: (changes) => {
+                  for (const change of changes) {
+                    emitSessionsChanged(context, change);
                   }
-                : {}),
-              abortSignal: activeRunAbort.controller.signal,
-              images: replyOptionImages,
-              imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
-              thinkingLevelOverride: p.thinking,
-              fastModeOverride: p.fastMode,
-              userTurnTranscriptRecorder: userTurnRecorder,
-              onAgentRunStart: (runId) => {
-                agentRunStarted = true;
-                emitServerTiming(
-                  "agent-run-started",
-                  runId !== clientRunId ? { agentRunId: runId } : undefined,
-                  dispatchStartedAtMs,
-                );
-                const connId = typeof client?.connId === "string" ? client.connId : undefined;
-                const wantsToolEvents = hasGatewayClientCap(
-                  client?.connect?.caps,
-                  GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
-                );
-                if (connId && wantsToolEvents) {
-                  context.registerToolEventRecipient(runId, connId);
-                  // Register for any other active runs *in the same session* so
-                  // late-joining clients (e.g. page refresh mid-response) receive
-                  // in-progress tool events without leaking cross-session data.
-                  const defaultAgentId = resolveDefaultAgentId(cfg);
-                  const selectedGlobalAgentId =
-                    sessionKey === "global" ? (selectedAgent.agentId ?? defaultAgentId) : undefined;
-                  for (const [activeRunId, active] of context.chatAbortControllers) {
-                    const activeGlobalAgentId =
-                      active.sessionKey === "global"
-                        ? (active.agentId ?? defaultAgentId)
-                        : undefined;
-                    const sameSelectedGlobalAgent =
-                      sessionKey === "global" &&
-                      selectedGlobalAgentId !== undefined &&
-                      activeGlobalAgentId === selectedGlobalAgentId;
-                    const sameSession =
-                      active.sessionKey === sessionKey &&
-                      (sessionKey !== "global" || sameSelectedGlobalAgent);
-                    if (activeRunId !== runId && sameSession) {
-                      context.registerToolEventRecipient(activeRunId, connId);
-                    }
-                  }
-                }
-              },
-              onModelSelected: (modelSelection) => {
-                updateChatRunProvider(context.chatAbortControllers, {
+                },
+                replyOptions: {
                   runId: clientRunId,
-                  providerId: modelSelection.provider,
-                  authProviderId: resolveProviderIdForAuth(modelSelection.provider, {
-                    config: cfg,
-                  }),
-                });
-                onModelSelected(modelSelection);
-                emitServerTiming(
-                  "model-selected",
-                  {
-                    provider: modelSelection.provider,
-                    model: modelSelection.model,
+                  ...(isOperatorUiClient(clientInfo)
+                    ? {
+                        promptCacheKey: resolveWebchatPromptCacheKey({
+                          agentId,
+                          provider: resolvedSessionModel.provider,
+                          model: resolvedSessionModel.model,
+                          sessionKey: activeRunScopeKey,
+                        }),
+                      }
+                    : {}),
+                  abortSignal: activeRunAbort.controller.signal,
+                  images: replyOptionImages,
+                  imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
+                  thinkingLevelOverride: p.thinking,
+                  fastModeOverride: p.fastMode,
+                  userTurnTranscriptRecorder: userTurnRecorder,
+                  onAgentRunStart: (runId) => {
+                    agentRunStarted = true;
+                    emitServerTiming(
+                      "agent-run-started",
+                      runId !== clientRunId ? { agentRunId: runId } : undefined,
+                      dispatchStartedAtMs,
+                    );
+                    const connId = typeof client?.connId === "string" ? client.connId : undefined;
+                    const wantsToolEvents = hasGatewayClientCap(
+                      client?.connect?.caps,
+                      GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+                    );
+                    if (connId && wantsToolEvents) {
+                      context.registerToolEventRecipient(runId, connId);
+                      // Register for any other active runs *in the same session* so
+                      // late-joining clients (e.g. page refresh mid-response) receive
+                      // in-progress tool events without leaking cross-session data.
+                      const defaultAgentId = resolveDefaultAgentId(cfg);
+                      const selectedGlobalAgentId =
+                        sessionKey === "global" ? (selectedAgent.agentId ?? defaultAgentId) : undefined;
+                      for (const [activeRunId, active] of context.chatAbortControllers) {
+                        const activeGlobalAgentId =
+                          active.sessionKey === "global"
+                            ? (active.agentId ?? defaultAgentId)
+                            : undefined;
+                        const sameSelectedGlobalAgent =
+                          sessionKey === "global" &&
+                          selectedGlobalAgentId !== undefined &&
+                          activeGlobalAgentId === selectedGlobalAgentId;
+                        const sameSession =
+                          active.sessionKey === sessionKey &&
+                          (sessionKey !== "global" || sameSelectedGlobalAgent);
+                        if (activeRunId !== runId && sameSession) {
+                          context.registerToolEventRecipient(activeRunId, connId);
+                        }
+                      }
+                    }
                   },
-                  dispatchStartedAtMs,
-                );
-              },
-            },
-          }));
+                  onModelSelected: (modelSelection) => {
+                    updateChatRunProvider(context.chatAbortControllers, {
+                      runId: clientRunId,
+                      providerId: modelSelection.provider,
+                      authProviderId: resolveProviderIdForAuth(modelSelection.provider, {
+                        config: cfg,
+                      }),
+                    });
+                    onModelSelected(modelSelection);
+                    emitServerTiming(
+                      "model-selected",
+                      {
+                        provider: modelSelection.provider,
+                        model: modelSelection.model,
+                      },
+                      dispatchStartedAtMs,
+                    );
+                  },
+                },
+            }),
+          );
           if (dispatchResult.beforeAgentRunBlocked === true) {
             userTurnRecorder.markBlocked();
           }
