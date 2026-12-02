@@ -626,7 +626,7 @@ export function createFollowupRunner(params: {
       }
       const runId = crypto.randomUUID();
       const recordOwnerInterruption = (reason: string) => {
-        if (queued.run.geminxTurnContext?.id.startsWith("neo-ui-")) {
+        if ((queued.run.geminxTurnContext?.userInitiated === false || queued.run.geminxTurnContext?.id.startsWith("neo-ui-"))) {
           queued.nativeInterruption = {
             reason, runId, sessionId: run.sessionId, sessionFile: run.sessionFile,
           };
@@ -1276,7 +1276,7 @@ export function createFollowupRunner(params: {
           });
           replyOperation.retainFailureUntilComplete();
           replyOperation.fail("run_failed", exhaustionError);
-        } else if (deferredLifecycleError || runResult.meta?.error || (queued.run.geminxTurnContext?.id.startsWith("neo-ui-") && userFacingErrorPayload)) {
+        } else if (deferredLifecycleError || runResult.meta?.error || ((queued.run.geminxTurnContext?.userInitiated === false || queued.run.geminxTurnContext?.id.startsWith("neo-ui-")) && userFacingErrorPayload)) {
           const terminalError = new Error(terminalErrorMessage ?? "Agent run failed");
           recordOwnerInterruption(terminalError.message);
           emitSettledLifecycleError(terminalError, terminalMetadata);
