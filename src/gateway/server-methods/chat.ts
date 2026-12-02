@@ -145,7 +145,7 @@ import { stripEnvelopeFromMessage } from "../chat-sanitize.js";
 import { augmentChatHistoryWithCliSessionImports } from "../cli-session-history.js";
 import { isSuppressedControlReplyText } from "../control-reply-text.js";
 import { withGeminxTurnContext, type GeminxTurnContext } from "../geminx-turn-context.js";
-import { blockNeoPending, invalidateNeoRecovery, neoDurableTasksEnabled, neoNativeRecovery, persistNeoPending } from "../../process/neo-task-runtime.js";
+import { blockNeoPending, invalidateNeoRecovery, neoDurableTasksEnabled, neoNativeRecovery, persistNeoPending, settleNeoDispatchWithoutNativeRun } from "../../process/neo-task-runtime.js";
 import {
   attachManagedOutgoingImagesToMessage,
   cleanupManagedOutgoingImageRecords,
@@ -4012,7 +4012,9 @@ export const chatHandlers: GatewayRequestHandlers = {
           );
           if (dispatchResult.beforeAgentRunBlocked === true) {
             userTurnRecorder.markBlocked();
+            if (trustedTurn) blockNeoPending(trustedTurn.id, "GATEWAY_BEFORE_AGENT_RUN_BLOCKED");
           }
+          if (trustedTurn) settleNeoDispatchWithoutNativeRun(trustedTurn.id, "NO_NATIVE_RUN_OR_QUEUED_CALLBACK");
           return dispatchResult;
         },
         {
