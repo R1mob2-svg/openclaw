@@ -625,6 +625,13 @@ export function createFollowupRunner(params: {
         }
       }
       const runId = crypto.randomUUID();
+      const recordOwnerInterruption = (reason: string) => {
+        if (queued.run.geminxTurnContext?.id.startsWith("neo-ui-")) {
+          queued.nativeInterruption = {
+            reason, runId, sessionId: run.sessionId, sessionFile: run.sessionFile,
+          };
+        }
+      };
       const shouldSurfaceToControlUi = isInternalMessageChannel(
         resolveOriginMessageProvider({
           originatingChannel: queued.originatingChannel,
@@ -706,6 +713,7 @@ export function createFollowupRunner(params: {
       } catch (err) {
         clearAgentRunContext(runId, lifecycleGeneration);
         const message = formatErrorMessage(err);
+        recordOwnerInterruption(message);
         replyOperation.fail("run_failed", err);
         const preflightCompactionFailureText = buildPreflightCompactionFailureText(message, {
           includeDetails: run.verboseLevel === "on" || run.verboseLevel === "full",
@@ -1261,14 +1269,16 @@ export function createFollowupRunner(params: {
           const exhaustionError = new Error(
             terminalErrorMessage ?? "All model fallback candidates failed",
           );
+          recordOwnerInterruption(exhaustionError.message);
           emitSettledLifecycleError(exhaustionError, {
             ...terminalMetadata,
             fallbackExhaustedFailure: true,
           });
           replyOperation.retainFailureUntilComplete();
           replyOperation.fail("run_failed", exhaustionError);
-        } else if (deferredLifecycleError || runResult.meta?.error) {
+        } else if (deferredLifecycleError || runResult.meta?.error || (queued.run.geminxTurnContext?.id.startsWith("neo-ui-") && userFacingErrorPayload)) {
           const terminalError = new Error(terminalErrorMessage ?? "Agent run failed");
+          recordOwnerInterruption(terminalError.message);
           emitSettledLifecycleError(terminalError, terminalMetadata);
           replyOperation.retainFailureUntilComplete();
           replyOperation.fail("run_failed", terminalError);
@@ -1283,6 +1293,7 @@ export function createFollowupRunner(params: {
         }
       } catch (err) {
         const message = formatErrorMessage(err);
+        recordOwnerInterruption(message);
         replyOperation.fail("run_failed", err);
         pendingLifecycleTerminal?.backstop.emit("error", err);
         pendingLifecycleTerminal = undefined;
