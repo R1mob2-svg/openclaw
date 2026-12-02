@@ -20,6 +20,7 @@ import {
   getPluginRegistryState,
 } from "../plugins/runtime-state.js";
 import { isCommandLaneTaskTimeoutError } from "../process/command-queue.js";
+import { captureGeminxTurnContext } from "../gateway/geminx-turn-context.js";
 import { classifyNeoExecution, neoDurableTasksEnabled, neoTaskId, neoTaskScopeActive, withNeoTask } from "../process/neo-task-runtime.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { isDefaultAgentRuntimeId } from "./agent-runtime-id.js";
@@ -1296,6 +1297,9 @@ export async function runWithModelFallback<T>(
     abortSignal?: AbortSignal;
   } & ModelManifestNormalizationContext,
 ): Promise<ModelFallbackRunResult<T>> {
+  if (captureGeminxTurnContext()?.userInitiated === false) {
+    params = {...params,provider:"geminx-deepseek",model:"deepseek-flash",fallbacksOverride:[]};
+  }
   if (neoDurableTasksEnabled() && params.runId && !neoTaskScopeActive()) {
     return withNeoTask(neoTaskId(params.runId, params.sessionId), {
       runId: params.runId, sessionId: params.sessionId, sessionKey: params.sessionKey,
