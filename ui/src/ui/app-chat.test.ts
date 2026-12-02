@@ -3174,12 +3174,12 @@ describe("queue interruption continuity", () => {
     const host = makeHost({
       client: { request } as unknown as ChatHost["client"],
       chatQueue: [
-        { id: "next", text: "Finish prerequisite first", createdAt: 1 },
+        { id: "next", text: "Finish prerequisite first", createdAt: 1, sendRunId: "queued-run", sendAttempts: 0 },
         { id: "accepted", text: "Already admitted", createdAt: 2, sendRunId: "accepted-run", sendState: "waiting-reconnect" },
       ],
     });
     holdQueuedChatAfterInterruption(host, host.sessionKey, "failed-run");
-    expect(host.chatQueue[0]).toMatchObject({ id: "next", sendState: "waiting-recovery" });
+    expect(host.chatQueue[0]).toMatchObject({ id: "next", sendRunId: "queued-run", sendState: "waiting-recovery" });
     expect(host.chatQueue[0].sendError).toContain("failed-run");
     expect(host.chatQueue[1]).toMatchObject({ id: "accepted", sendRunId: "accepted-run" });
     host.chatQueue = [host.chatQueue[0]];
