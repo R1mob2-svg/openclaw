@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
 import { createGeorgeIncidentReceiver } from "./neo-bghl-george-bridge.mjs";
@@ -87,8 +87,16 @@ function executionReceiptPath(messageId) {
 
 function atomicWrite(filePath, value) {
   const temp = `${filePath}.${process.pid}.agent-bus.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2), "utf8");
+  const fd = openSync(temp, "w", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(value, null, 2), "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(temp, filePath);
+  const parentFd = openSync(path.dirname(filePath), "r");
+  try { fsyncSync(parentFd); } finally { closeSync(parentFd); }
 }
 
 function parseFields(body) {
@@ -409,12 +417,27 @@ function recoverNeoDispatchCheckpoints() {
   for (const name of readdirSync(dir)) {
     if (!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue;
     const stateFile = path.join(dir, name);
-    const state = readJsonFile(stateFile, null);
-    if (!state || !["CLAIMED", "EXECUTING", "CHECKPOINTED"].includes(state.phase)) continue;
-    if (typeof state.message_id !== "string" || !SAFE_ID.test(state.message_id) ||
-        safeMessageId(state.message_id) + ".json" !== name) continue;
-    const receiptFile = executionReceiptPath(state.message_id);
-    if (existsSync(receiptFile)) continue;
+    let state = readJsonFile(stateFile, null);
+    if (!state) continue;
+    const id = name.slice(0, -5);
+    if (!SAFE_ID.test(id)) continue;
+    // Legacy dispatch records contain attempts but no phase. Treat them as
+    // uncertain executions, not permission to run a mutation a second time.
+    if (!state.phase && Number(state.attempts) > 0) {
+      const message = readJsonFile(messagePath(id), null);
+      if (message?.message_id !== id || !message.correlation_id) continue;
+      state = { ...state, message_id: id, correlation_id: message.correlation_id, phase: "EXECUTING" };
+    }
+    if (!["CLAIMED", "EXECUTING", "CHECKPOINTED"].includes(state.phase)) continue;
+    if (state.message_id !== id) continue;
+    const receiptFile = executionReceiptPath(id);
+    if (existsSync(receiptFile)) {
+      const receipt = readJsonFile(receiptFile, null);
+      if (receipt?.message_id === id && typeof receipt.status === "string") {
+        atomicWrite(stateFile, { ...state, phase: receipt.status, terminal_receipt: receipt });
+      }
+      continue;
+    }
     if (state.phase === "CHECKPOINTED" && state.terminal_receipt?.message_id === state.message_id) {
       atomicWrite(receiptFile, state.terminal_receipt);
       atomicWrite(stateFile, { ...state, phase: state.terminal_receipt.status });
