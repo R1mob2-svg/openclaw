@@ -1,6 +1,7 @@
 // Bind persistent task ownership to the existing native execution path.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import { captureGeminxTurnContext } from "../gateway/geminx-turn-context.js";
 import { redactSecrets } from "../logging/redact.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -19,7 +20,17 @@ export function neoDurableTasksEnabled(): boolean {
 }
 function state(): NeoTaskState {
   if (!runtime.store?.db.isOpen) {
-    runtime.store = new NeoTaskState(openOpenClawStateDatabase().db, runtime.owner);
+    const database = openOpenClawStateDatabase();
+    const mount = process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim();
+    if (!mount || !path.isAbsolute(mount)) throw new Error("NEO_DURABLE_VOLUME_NOT_CONFIGURED");
+    const rel = path.relative(path.resolve(mount), database.path);
+    if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+      throw new Error("NEO_TASK_DATABASE_OUTSIDE_PERSISTENT_VOLUME");
+    }
+    // Shared state is WAL-backed; force durable commits for the task journal
+    // before acknowledging an accepted owner objective.
+    database.db.exec("PRAGMA synchronous=FULL");
+    runtime.store = new NeoTaskState(database.db, runtime.owner);
   }
   return runtime.store;
 }
@@ -32,7 +43,7 @@ export function neoTaskScopeActive(): boolean {
   return runtime.scope.getStore() !== undefined;
 }
 export type NeoNativeRecovery = { agentId: string; sessionId: string; sessionKey: string; message: string };
-type TaskDescriptor = { runId: string; sessionId?: string; sessionKey?: string; objective?: string; recovery?: NeoNativeRecovery; predecessor?: string };
+type TaskDescriptor = { runId: string; sessionId?: string; sessionKey?: string; objective?: string; recovery?: NeoNativeRecovery; predecessor?: string; queuedNative?: boolean };
 export function neoNativeRecovery(input: NeoNativeRecovery): NeoNativeRecovery | undefined {
   // No credential-bearing, slash-command, attachment or routed payload may
   // be synthesized by recovery. The caller establishes original owner admission.
@@ -51,9 +62,12 @@ export function persistNeoPending(id: string, descriptor: TaskDescriptor): void 
     try { return JSON.parse(row.descriptor).sessionKey === descriptor.sessionKey; } catch { return false; }
   }).at(-1)?.id : undefined;
   const row = store.enqueue(id, safeDescriptor({...descriptor, predecessor}), Date.now(), true);
-  if (descriptor.recovery && (row.status === "PENDING" || row.status === "QUEUED")) {
+  if ((descriptor.recovery || descriptor.queuedNative) && (row.status === "PENDING" || row.status === "QUEUED")) {
     const prior = JSON.parse(row.descriptor) as TaskDescriptor;
-    if (!prior.recovery) store.attachRecovery(id, {...prior, recovery:descriptor.recovery});
+    store.attachRecovery(id, {...prior,
+      ...(descriptor.queuedNative ? {queuedNative:true} : {}),
+      ...(!prior.recovery && descriptor.recovery ? {recovery:descriptor.recovery} : {}),
+    });
   }
   if (row.status === "COMPLETED" || row.status === "BLOCKED") throw new Error("NEO_TASK_ALREADY_TERMINAL: " + id);
 }
@@ -86,6 +100,16 @@ export function invalidateNeoRecovery(id: string): void {
   const descriptor = JSON.parse(row.descriptor) as TaskDescriptor;
   delete descriptor.recovery;
   store.attachRecovery(id, descriptor);
+}
+/** A dispatch which returned without a native run or enqueued callback must
+ * not leave an unattached pending predecessor fencing later objectives. */
+export function settleNeoDispatchWithoutNativeRun(id: string, reason: string): void {
+  if (!neoDurableTasksEnabled()) return;
+  const store = state();
+  const row = store.get(id);
+  if (row?.status !== "PENDING") return;
+  const descriptor = JSON.parse(row.descriptor) as TaskDescriptor;
+  if (!descriptor.queuedNative) store.blockPending(id,reason);
 }
 export function blockNeoPending(id: string, reason: string): void {
   if (neoDurableTasksEnabled()) state().blockPending(id, reason);
