@@ -35,7 +35,30 @@ function safeDescriptor(input: TaskDescriptor): TaskDescriptor {
   return { ...input, ...(input.objective === undefined ? {} : { objective: redactSecrets(input.objective) }) };
 }
 export function persistNeoPending(id: string, descriptor: TaskDescriptor): void {
-  if (neoDurableTasksEnabled()) state().enqueue(id, safeDescriptor(descriptor), Date.now(), true);
+  if (!neoDurableTasksEnabled()) return;
+  const row = state().enqueue(id, safeDescriptor(descriptor), Date.now(), true);
+  if (row.status === "COMPLETED" || row.status === "BLOCKED") throw new Error("NEO_TASK_ALREADY_TERMINAL: " + id);
+}
+export function classifyNeoExecution(result: unknown): { status: "COMPLETED" | "BLOCKED"; receipt: object } {
+  const asRecord = (v: unknown): Record<string, unknown> | undefined =>
+    v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  const outer = asRecord(result);
+  const actual = asRecord(outer?.result) ?? outer;
+  const meta = asRecord(actual?.meta);
+  const payloads = Array.isArray(actual?.payloads) ? actual.payloads : [];
+  if (outer?.outcome === "exhausted" || meta?.error || meta?.aborted || meta?.failureSignal ||
+      meta?.yielded || meta?.replayInvalid || (Array.isArray(meta?.pendingToolCalls) && meta.pendingToolCalls.length > 0) ||
+      payloads.some(payload => asRecord(payload)?.isError)) {
+    return { status: "BLOCKED", receipt: { reason:"EXECUTION_TERMINATED_WITHOUT_SUCCESS", objectiveVerified:false } };
+  }
+  if (!actual || (!payloads.length && meta?.terminalReplyKind !== "silent-empty")) {
+    return { status:"BLOCKED", receipt:{ reason:"NO_OBSERVED_TERMINAL_OUTPUT",objectiveVerified:false } };
+  }
+  return { status:"COMPLETED",receipt:{
+    kind:"observed_native_execution_output",
+    outputSha256:createHash("sha256").update(JSON.stringify(payloads)).digest("hex"),
+    payloadCount:payloads.length, objectiveVerified:false,
+  }};
 }
 export function blockNeoPending(id: string, reason: string): void {
   if (neoDurableTasksEnabled()) state().blockPending(id, reason);
@@ -72,7 +95,12 @@ export async function withNeoTask<T>(
   task: () => Promise<T>,
   classify: (result: T) => { status: "COMPLETED" | "BLOCKED"; receipt: object },
 ): Promise<T> {
-  if (!neoDurableTasksEnabled() || neoTaskScopeActive()) return task();
+  if (!neoDurableTasksEnabled()) return task();
+  const parent = runtime.scope.getStore();
+  if (parent) {
+    if (parent.closed) throw new Error("NEO_TASK_SCOPE_CLOSED");
+    return task();
+  }
   if (!runtime.recovered) throw new Error("NEO_TASK_STARTUP_RECOVERY_NOT_READY");
   const store = state();
   store.enqueue(id, safeDescriptor(descriptor));
