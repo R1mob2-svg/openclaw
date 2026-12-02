@@ -1662,6 +1662,26 @@ describe("createFollowupRunner runtime config", () => {
     expect(lifecyclePhases).toEqual(["start", "start", "finishing", "end"]);
   });
 
+  it("records an interrupted owner objective rather than a successful native return", async () => {
+    runEmbeddedAgentMock.mockRejectedValueOnce(new Error("fixture provider outage"));
+    const runner = createFollowupRunner({
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      sessionKey: "main",
+      defaultModel: "anthropic/claude-opus-4-7",
+    });
+    const queued = createQueuedRun({
+      run: {
+        geminxTurnContext: { id: "neo-ui-fixture", startedAtMs: Date.now(), userInitiated: true },
+        provider: "anthropic",
+        model: "claude-opus-4-7",
+      },
+    });
+    await runner(queued);
+    expect(queued.nativeInterruption).toMatchObject({ reason: "fixture provider outage" });
+    expect(queued.nativeInterruption?.runId).toEqual(expect.any(String));
+  });
+
   it("delivers an exhausted embedded followup as a failed lifecycle", async () => {
     const realAgentEvents = await vi.importActual<typeof import("../../infra/agent-events.js")>(
       "../../infra/agent-events.js",
