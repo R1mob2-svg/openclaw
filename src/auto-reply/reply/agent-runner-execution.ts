@@ -82,6 +82,13 @@ import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { CommandLaneClearedError, GatewayDrainingError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
+import {
+  classifyNeoExecution,
+  neoDurableTasksEnabled,
+  neoTaskId,
+  neoTaskScopeActive,
+  withNeoTask,
+} from "../../process/neo-task-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -1534,6 +1541,62 @@ export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
 
 /** Runs the agent turn with provider/model fallback, retry, and failure mapping. */
 export async function runAgentTurnWithFallback(params: {
+  commandBody: string;
+  transcriptCommandBody?: string;
+  followupRun: FollowupRun;
+  sessionCtx: TemplateContext;
+  replyThreading?: TemplateContext["ReplyThreading"];
+  replyOperation?: ReplyOperation;
+  opts?: GetReplyOptions;
+  typingSignals: TypingSignaler;
+  blockReplyPipeline: BlockReplyPipeline | null;
+  blockStreamingEnabled: boolean;
+  blockReplyChunking?: {
+    minChars: number;
+    maxChars: number;
+    breakPreference: "paragraph" | "newline" | "sentence";
+    flushOnParagraph?: boolean;
+  };
+  resolvedBlockStreamingBreak: "text_end" | "message_end";
+  applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
+  shouldEmitToolResult: () => boolean;
+  shouldEmitToolOutput: () => boolean;
+  pendingToolTasks: Set<Promise<void>>;
+  resetSessionAfterRoleOrderingConflict: (reason: string) => Promise<boolean>;
+  isHeartbeat: boolean;
+  sessionKey?: string;
+  runtimePolicySessionKey?: string;
+  getActiveSessionEntry: () => SessionEntry | undefined;
+  activeSessionStore?: Record<string, SessionEntry>;
+  storePath?: string;
+  resolvedVerboseLevel: VerboseLevel;
+  toolProgressDetail?: "explain" | "raw";
+  replyMediaContext?: ReplyMediaContext;
+  onCompactionNoticePayload?: (payload: ReplyPayload) => Promise<void> | void;
+}): Promise<AgentRunLoopResult> {
+  if (neoDurableTasksEnabled() && !neoTaskScopeActive()) {
+    const runId = params.opts?.runId ?? crypto.randomUUID();
+    const sessionId = params.followupRun.run.sessionId;
+    const abortSignal = params.replyOperation?.abortSignal ?? params.opts?.abortSignal;
+    const effectiveParams =
+      params.opts?.runId === runId ? params : { ...params, opts: { ...params.opts, runId } };
+    return withNeoTask(
+      neoTaskId(runId, sessionId),
+      {
+        runId,
+        sessionId,
+        sessionKey: params.sessionKey,
+        objective: params.commandBody,
+      },
+      abortSignal,
+      () => runAgentTurnWithFallbackImpl(effectiveParams),
+      classifyNeoExecution,
+    );
+  }
+  return runAgentTurnWithFallbackImpl(params);
+}
+
+async function runAgentTurnWithFallbackImpl(params: {
   commandBody: string;
   transcriptCommandBody?: string;
   followupRun: FollowupRun;

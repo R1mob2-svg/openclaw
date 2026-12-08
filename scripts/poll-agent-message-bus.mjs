@@ -1,4 +1,14 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { classifyNeoBusReply } from "./neo-agent-bus-receipt-status.mjs";
 import { createGeorgeIncidentReceiver } from "./neo-bghl-george-bridge.mjs";
@@ -96,7 +106,11 @@ function atomicWrite(filePath, value) {
   }
   renameSync(temp, filePath);
   const parentFd = openSync(path.dirname(filePath), "r");
-  try { fsyncSync(parentFd); } finally { closeSync(parentFd); }
+  try {
+    fsyncSync(parentFd);
+  } finally {
+    closeSync(parentFd);
+  }
 }
 
 function parseFields(body) {
@@ -426,7 +440,12 @@ function recoverNeoDispatchCheckpoints() {
     if (!state.phase && Number(state.attempts) > 0) {
       const message = readJsonFile(messagePath(id), null);
       if (message?.message_id !== id || !message.correlation_id) continue;
-      state = { ...state, message_id: id, correlation_id: message.correlation_id, phase: "EXECUTING" };
+      state = {
+        ...state,
+        message_id: id,
+        correlation_id: message.correlation_id,
+        phase: "EXECUTING",
+      };
     }
     if (!["CLAIMED", "EXECUTING", "CHECKPOINTED"].includes(state.phase)) continue;
     if (state.message_id !== id) continue;
@@ -442,8 +461,13 @@ function recoverNeoDispatchCheckpoints() {
       atomicWrite(receiptFile, state.terminal_receipt);
       atomicWrite(stateFile, { ...state, phase: state.terminal_receipt.status });
     } else {
-      persistNeoTerminal(stateFile, receiptFile, state, "INTERRUPTED",
-        "Runtime restarted before a terminal receipt. Reconcile the existing objective and any mutations before resuming.");
+      persistNeoTerminal(
+        stateFile,
+        receiptFile,
+        state,
+        "INTERRUPTED",
+        "Runtime restarted before a terminal receipt. Reconcile the existing objective and any mutations before resuming.",
+      );
     }
     console.log("[agent-message-bus] action=checkpoint_recovered message_id=" + state.message_id);
   }
@@ -491,11 +515,11 @@ async function dispatchNeoMessage(repo, issue, token, message) {
   let terminalStatus = "BLOCKED";
   let terminalText = "";
   try {
-    if (message?.userInitiated !== true) {
-      terminalStatus = "SKIPPED_DETERMINISTIC";
-      terminalText = "Background bus poll blocked from calling LLM (userInitiated !== true).";
-      throw new Error(terminalText);
-    }
+    const safeBusSuffix = String(message.message_id || "unknown")
+      .replace(/[^A-Za-z0-9._-]/g, "_")
+      .slice(0, 150)
+      .padEnd(8, "0");
+    const busTurnId = `neo-bus-${safeBusSuffix}`;
     atomicWrite(stateFile, { ...dispatchState, phase: "EXECUTING" });
     const response = await fetch("http://127.0.0.1:8080/v1/chat/completions", {
       method: "POST",
@@ -503,6 +527,10 @@ async function dispatchNeoMessage(repo, issue, token, message) {
         Authorization: `Bearer ${gatewayToken}`,
         "Content-Type": "application/json",
         "X-OpenClaw-Message-Channel": "agent-message-bus",
+        "x-geminx-recovery": "true",
+        "x-geminx-user-initiated": "false",
+        "x-geminx-turn-id": busTurnId,
+        "x-geminx-turn-started-at": String(Date.now()),
       },
       body: JSON.stringify({
         model: "openclaw",
@@ -557,8 +585,10 @@ async function dispatchNeoMessage(repo, issue, token, message) {
     // Transport failure is ambiguous: the gateway may have executed a write.
     // Never replay such work based on an empty HTTP response.
     if (terminalStatus !== "SKIPPED_DETERMINISTIC") {
-      terminalStatus = terminalText.startsWith("gateway_http_") && /^gateway_http_4\d\d$/.test(terminalText)
-        ? "BLOCKED" : "INTERRUPTED";
+      terminalStatus =
+        terminalText.startsWith("gateway_http_") && /^gateway_http_4\d\d$/.test(terminalText)
+          ? "BLOCKED"
+          : "INTERRUPTED";
     }
     if (!existsSync(receiptFile)) {
       persistNeoTerminal(stateFile, receiptFile, dispatchState, terminalStatus, failure);
