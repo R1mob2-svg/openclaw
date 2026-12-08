@@ -22,7 +22,6 @@ import {
 } from "../agents/usage.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import { agentCommandFromIngress } from "../commands/agent.js";
-import { withGeminxTurnContext, type GeminxTurnContext } from "./geminx-turn-context.js";
 import type { GatewayHttpChatCompletionsConfig } from "../config/types.gateway.js";
 import { emitAgentEvent, onAgentEvent } from "../infra/agent-events.js";
 import { logWarn } from "../logger.js";
@@ -46,6 +45,7 @@ import {
 } from "./agent-prompt.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
+import { withGeminxTurnContext, type GeminxTurnContext } from "./geminx-turn-context.js";
 import {
   sendJson,
   sendMissingScopeForbidden,
@@ -1469,12 +1469,31 @@ export async function handleOpenAiHttpRequest(
   // assigns these values, rather than copying arbitrary JSON flags.
   const claimedTurnId = singleHeader(req, "x-geminx-turn-id");
   const claimedStart = Number(singleHeader(req, "x-geminx-turn-started-at"));
+  const claimedUserInitiated = singleHeader(req, "x-geminx-user-initiated");
+  const claimedRecovery = singleHeader(req, "x-geminx-recovery");
+  const validStart =
+    Number.isSafeInteger(claimedStart) && claimedStart > 0 && claimedStart <= Date.now() + 30000;
   const trustedTurn: GeminxTurnContext | undefined =
-    singleHeader(req, "x-geminx-user-initiated") === "true" &&
-    typeof claimedTurnId === "string" && /^[A-Za-z0-9._:-]{1,180}$/.test(claimedTurnId) &&
-    Number.isSafeInteger(claimedStart) && claimedStart > 0 && claimedStart <= Date.now() + 30000
+    claimedUserInitiated === "true" &&
+    typeof claimedTurnId === "string" &&
+    /^[A-Za-z0-9._:-]{1,180}$/.test(claimedTurnId) &&
+    validStart
       ? { id: claimedTurnId, startedAtMs: claimedStart, userInitiated: true }
-      : undefined;
+      : claimedUserInitiated === "false" &&
+          claimedRecovery === "true" &&
+          typeof claimedTurnId === "string" &&
+          /^(?:neo-recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|neo-bus-[A-Za-z0-9._-]{8,160})$/.test(
+            claimedTurnId,
+          ) &&
+          validStart
+        ? {
+            id: claimedTurnId,
+            startedAtMs: claimedStart,
+            userInitiated: false,
+            recovery: true,
+            taskId: claimedTurnId,
+          }
+        : undefined;
   if (headerJobId) {
     const existing = OPENCLAW_JOB_FLIGHTS.get(headerJobId);
     if (existing) {
@@ -1658,7 +1677,9 @@ export async function handleOpenAiHttpRequest(
       nonStreamClosed = true;
     });
     try {
-      let result = await withGeminxTurnContext(trustedTurn, () => agentCommandFromIngress(commandInput, defaultRuntime, deps));
+      let result = await withGeminxTurnContext(trustedTurn, () =>
+        agentCommandFromIngress(commandInput, defaultRuntime, deps),
+      );
 
       if (abortController.signal.aborted) {
         updateJobFlight(headerJobId, "failed", {
@@ -1685,7 +1706,9 @@ export async function handleOpenAiHttpRequest(
       ) {
         const retryRunId = `chatcmpl_${randomUUID()}`;
         const retryInput = { ...commandInput, runId: retryRunId };
-        result = await withGeminxTurnContext(trustedTurn, () => agentCommandFromIngress(retryInput, defaultRuntime, deps));
+        result = await withGeminxTurnContext(trustedTurn, () =>
+          agentCommandFromIngress(retryInput, defaultRuntime, deps),
+        );
         usage = resolveChatCompletionUsage(result);
         meta = (result as { meta?: unknown } | null)?.meta;
         ({ stopReason, pendingToolCalls } = resolveStopReasonAndPendingToolCalls(meta));
@@ -1941,7 +1964,9 @@ export async function handleOpenAiHttpRequest(
 
   void (async () => {
     try {
-      const result = await withGeminxTurnContext(trustedTurn, () => agentCommandFromIngress(commandInput, defaultRuntime, deps));
+      const result = await withGeminxTurnContext(trustedTurn, () =>
+        agentCommandFromIngress(commandInput, defaultRuntime, deps),
+      );
       resultResolved = true;
 
       if (abortController.signal.aborted && neoReceiptTerminalBlock) {
